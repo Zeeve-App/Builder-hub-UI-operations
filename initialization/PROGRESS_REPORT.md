@@ -262,3 +262,27 @@ anything when latest and pending nonce already match.
 - Step 8 Ledger mode defaults to `STEP8_SUBMISSION_BACKEND=ledger-direct` and still renders Ledger-compatible manual cast commands when requested.
 - `EVM_LEDGER_BACKEND=cast` remains available as an explicit fallback for EVM phases.
 - Validation passed: initialization package `npm run validate` completed with 39 tests passing.
+
+## 2026-08-05 update — successful two-validator Step 5–8 initialization test
+
+Target network:
+
+- RPC: `https://Rpc-testing-avalanche-L1.zeeve.net/ext/bc/w7fotHBED7CWjUmVQkcX2v4wV3hypfZob7LJNC1CRfX5Vb5iw/rpc`
+- Chain: `Imperfect Wealth Chain` / chain ID `77693`
+- Blockchain ID: `w7fotHBED7CWjUmVQkcX2v4wV3hypfZob7LJNC1CRfX5Vb5iw`
+- Subnet ID: `heRQRcJfd79eVfwcfD9qWX2aw37kJmDEwSsSmjwQxDXkM5yM7`
+
+Execution result:
+
+- Step 5 completed. ValidatorMessages deployed at `0xf2160157e1301fa857806445d25d19cce8e9ea18`; ValidatorManager implementation deployed at `0x95371804f05b447a785f9673b7569e65876b010e`.
+- Step 6 completed. Proxy `0xfAcadE0000000000000000000000000000000000` was upgraded to `0x95371804f05b447A785f9673B7569E65876B010e`.
+- Step 7 completed. ValidatorManager proxy was initialized with owner/admin `0xb3aDAc1C11277e2D8a74412044548e133C56CEc6`.
+- Step 8 completed. Transaction `0x1ea5d2c158e5855eca87ca9864417572973984668cd94490dd5965a7928b7083` confirmed in block `5`.
+
+Multi-validator aggregation result:
+
+- P-Chain current validators in the signing subnet: `2`.
+- Required quorum: `134/200`.
+- Aggregator peer coverage: `200/200` from `2` peers.
+- Peer handling used the existing manual server peer plus `info.peers` auto-discovery; no second validator was hardcoded.
+- Postcheck confirmed `isValidatorSetInitialized = true`, total validator weight `200`, and `2` registered initial validator events.

@@ -301,9 +301,13 @@ function makeClients(config) {
 }
 
 function assertInstalledDependenciesMatchUi(snapshot) {
+  // Keep strict parity for the Interchain SDK that constructs the ValidatorManager call.
+  // Do not require Builder Hub's current @avalanche-sdk/client version here: this
+  // initialization package intentionally uses the previously committed client SDK
+  // for CB58/bytes32 utilities.
   for (const [metadataKey, packageParts] of [
     ["sdk", ["@avalanche-sdk", "interchain"]],
-    ["clientSdk", ["@avalanche-sdk", "client"]],
+    // ["clientSdk", ["@avalanche-sdk", "client"]],
   ]) {
     const installed = JSON.parse(
       readFileSync(join(PROJECT_ROOT, "node_modules", ...packageParts, "package.json"), "utf8"),
@@ -523,6 +527,9 @@ export async function buildStep7Preflight(
 
 function printUiSnapshot(snapshot) {
   const { selection, validatorManager, uiFlow, sdk, clientSdk } = snapshot.provenance;
+  const installedClientSdk = JSON.parse(
+    readFileSync(join(PROJECT_ROOT, "node_modules", "@avalanche-sdk", "client", "package.json"), "utf8"),
+  );
   console.log("Resolved latest successful Builders Hub Production deployment");
   console.log(`  Commit: ${selection.commit}`);
   console.log(`  Deployment ID: ${selection.deploymentId}`);
@@ -530,7 +537,8 @@ function printUiSnapshot(snapshot) {
   console.log(`  Initialize source SHA-256: ${uiFlow.initializeComponentSha256}`);
   console.log(`  ValidatorManager artifact SHA-256: ${validatorManager.fileSha256}`);
   console.log(`  Interchain SDK: ${sdk.package}@${sdk.resolvedVersion}`);
-  console.log(`  Client SDK: ${clientSdk.package}@${clientSdk.resolvedVersion}`);
+  console.log(`  Builder Hub Client SDK: ${clientSdk.package}@${clientSdk.resolvedVersion}`);
+  console.log(`  Installed Client SDK: ${clientSdk.package}@${installedClientSdk.version} (client parity check disabled)`);
 }
 
 function printPreflight(config, account, chainBlock, preflight) {

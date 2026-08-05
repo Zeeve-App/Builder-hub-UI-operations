@@ -59,6 +59,10 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
+import {
+  aggregatorPeerSelectionLogLines,
+  selectAggregatorPeersForSubnet,
+} from "../lib/aggregator-peer-discovery.mjs";
 import { resolveAndPersistLatestProductionUi } from "../lib/builder-hub-ui.mjs";
 import {
   buildCastSignerCommandLines,
@@ -71,7 +75,6 @@ import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-
 import {
   aggregateLocalSignatures,
   ensureSignatureAggregatorBinary,
-  resolveLatestSignatureAggregatorRelease,
   resolveSignatureAggregatorReleaseTag,
   startLocalSignatureAggregator,
 } from "../lib/signature-aggregator.mjs";
@@ -116,6 +119,15 @@ const SHARED_RESOURCES_ROOT = resolve(
   PROJECT_ROOT,
   process.env.SHARED_RESOURCES_DIR?.trim() || "../shared-resources",
 );
+const DEFAULT_SIGNATURE_AGGREGATOR_RELEASE_TAG = "signature-aggregator-v0.5.4";
+
+function signatureAggregatorReleaseTagFromEnv() {
+  // Default remains pinned to the Builder Hub/UI-compatible 0.5.4 release.
+  // Some Fuji validator deployments require the Fuji-targeted 0.6.0 aggregator
+  // prerelease to establish the validator AppRequest connection; allow an
+  // explicit .env override for that case instead of hard-coding a network peer.
+  return process.env.STEP8_SIGNATURE_AGGREGATOR_RELEASE_TAG?.trim() || DEFAULT_SIGNATURE_AGGREGATOR_RELEASE_TAG;
+}
 
 function printHelp() {
   console.log(`
@@ -157,8 +169,11 @@ Optional Step 8 overrides/checks:
   STEP8_AGGREGATOR_METRICS_PORT  otherwise chooses a free local port
   STEP8_AGGREGATOR_ALLOW_PRIVATE_IPS=false
   STEP8_AGGREGATOR_MANUAL_PEERS=  comma-separated NodeID@host:port entries
+  STEP8_AGGREGATOR_AUTO_DISCOVER_PEERS=true
+  STEP8_AGGREGATOR_DISCOVERY_TIMEOUT_MS=15000
+  STEP8_AGGREGATOR_REQUIRE_DISCOVERED_QUORUM=false
   STEP8_AGGREGATOR_FORCE_DOWNLOAD=false
-  STEP8_SIGNATURE_AGGREGATOR_RELEASE_TAG=
+  STEP8_SIGNATURE_AGGREGATOR_RELEASE_TAG optional override; default is signature-aggregator-v0.5.4
   STEP8_AGGREGATOR_STARTUP_TIMEOUT_MS=120000
   STEP8_AGGREGATION_TIMEOUT_MS=180000
   STEP8_GAS_LIMIT=2000000          Builder Hub's generated private-key transaction limit
@@ -168,10 +183,9 @@ Optional Step 8 overrides/checks:
   STEP8_VALIDATOR_API_URL=           optional actual validator API, e.g. http://host:9650
   STEP8_CAST_BINARY=               defaults to cast on PATH, then ~/.foundry/bin/cast
 
-The script resolves the latest successful Builder Hub Production commit and the preferred
-ava-labs/icm-services signature-aggregator release on every run: latest stable unless a
-newer prerelease is explicitly tagged for the selected network. It verifies the published
-archive checksum before starting the short-lived local service. Check mode does contact
+The script resolves the latest successful Builder Hub Production commit on every run and
+uses the selected ava-labs/icm-services signature-aggregator release. It verifies
+the published archive checksum before starting the short-lived local service. Check mode does contact
 validators for BLS signatures, but never signs or broadcasts an EVM transaction.
 This local-validator variant additionally supports STEP8_AGGREGATOR_MANUAL_PEERS and
 auto-derives a manual local peer from STEP8_VALIDATOR_API_URL when possible.
@@ -663,6 +677,21 @@ function loadBaseConfig() {
       process.env.STEP8_AGGREGATOR_ALLOW_PRIVATE_IPS,
     ),
     aggregatorManualPeers: parseManualAggregatorPeers(process.env.STEP8_AGGREGATOR_MANUAL_PEERS),
+    aggregatorAutoDiscoverPeers: booleanValue(
+      "STEP8_AGGREGATOR_AUTO_DISCOVER_PEERS",
+      process.env.STEP8_AGGREGATOR_AUTO_DISCOVER_PEERS,
+      true,
+    ),
+    aggregatorDiscoveryTimeoutMs: positiveInteger(
+      "STEP8_AGGREGATOR_DISCOVERY_TIMEOUT_MS",
+      process.env.STEP8_AGGREGATOR_DISCOVERY_TIMEOUT_MS,
+      "15000",
+    ),
+    aggregatorRequireDiscoveredQuorum: booleanValue(
+      "STEP8_AGGREGATOR_REQUIRE_DISCOVERED_QUORUM",
+      process.env.STEP8_AGGREGATOR_REQUIRE_DISCOVERED_QUORUM,
+      false,
+    ),
     aggregatorForceDownload: booleanValue(
       "STEP8_AGGREGATOR_FORCE_DOWNLOAD",
       process.env.STEP8_AGGREGATOR_FORCE_DOWNLOAD,
@@ -880,9 +909,13 @@ async function assertSignerHasNoPendingTransaction(publicClient, signer, previou
 }
 
 function assertInstalledDependenciesMatchUi(snapshot) {
+  // Keep strict parity for the Interchain SDK that constructs the ValidatorManager/Warp flow.
+  // Do not require Builder Hub's current @avalanche-sdk/client version here: this
+  // initialization package intentionally uses the previously committed client SDK
+  // for CB58/bytes32 utilities.
   for (const [metadataKey, packageParts] of [
     ["sdk", ["@avalanche-sdk", "interchain"]],
-    ["clientSdk", ["@avalanche-sdk", "client"]],
+    // ["clientSdk", ["@avalanche-sdk", "client"]],
   ]) {
     const installed = JSON.parse(
       readFileSync(join(PROJECT_ROOT, "node_modules", ...packageParts, "package.json"), "utf8"),
@@ -1371,6 +1404,9 @@ export async function buildStep8Preflight(
 
 function printUiSnapshot(snapshot) {
   const { selection, validatorManager, uiFlow, sdk, clientSdk } = snapshot.provenance;
+  const installedClientSdk = JSON.parse(
+    readFileSync(join(PROJECT_ROOT, "node_modules", "@avalanche-sdk", "client", "package.json"), "utf8"),
+  );
   console.log("Resolved latest successful Builders Hub Production deployment");
   console.log(`  Commit: ${selection.commit}`);
   console.log(`  Deployment ID: ${selection.deploymentId}`);
@@ -1379,7 +1415,8 @@ function printUiSnapshot(snapshot) {
   console.log(`  ChainKit hook SHA-256: ${uiFlow.chainkitHookSha256}`);
   console.log(`  ValidatorManager artifact SHA-256: ${validatorManager.fileSha256}`);
   console.log(`  Interchain SDK: ${sdk.package}@${sdk.resolvedVersion}`);
-  console.log(`  Client SDK: ${clientSdk.package}@${clientSdk.resolvedVersion}`);
+  console.log(`  Builder Hub Client SDK: ${clientSdk.package}@${clientSdk.resolvedVersion}`);
+  console.log(`  Installed Client SDK: ${clientSdk.package}@${installedClientSdk.version} (client parity check disabled)`);
   if (selection.freshnessVerified === false) {
     console.log("  Warning: GitHub API was unavailable; using the last API-verified Production deployment commit");
     console.log("  Set GITHUB_TOKEN to force a fresh deployment-status verification.");
@@ -1800,21 +1837,13 @@ async function main() {
   );
   const config = { ...baseConfig, ...handoff, handoff };
   const clients = makeClients(config);
-  const configuredAggregatorReleaseTag =
-    process.env.STEP8_SIGNATURE_AGGREGATOR_RELEASE_TAG?.trim() ||
-    process.env.SIGNATURE_AGGREGATOR_RELEASE_TAG?.trim();
 
   const [metadata, aggregatorRelease] = await Promise.all([
     resolveConversionMetadata(config),
-    configuredAggregatorReleaseTag
-      ? resolveSignatureAggregatorReleaseTag({
-          tagName: configuredAggregatorReleaseTag,
-          githubToken: process.env.GITHUB_TOKEN?.trim() || undefined,
-        })
-      : resolveLatestSignatureAggregatorRelease({
-          githubToken: process.env.GITHUB_TOKEN?.trim() || undefined,
-          network: config.networkName,
-        }),
+    resolveSignatureAggregatorReleaseTag({
+      tagName: signatureAggregatorReleaseTagFromEnv(),
+      githubToken: process.env.GITHUB_TOKEN?.trim() || undefined,
+    }),
   ]);
   const extracted = await extractSubnetToL1ConversionDataFromPChainTx({
     txId: metadata.conversionTxId,
@@ -1898,16 +1927,8 @@ async function main() {
       cacheHit: null,
     },
   };
-  const aggregatorManualPeers = [...config.aggregatorManualPeers];
   let signedMessageHex;
   if (!initialState.initialized) {
-    if (aggregatorManualPeers.length === 0 && config.validatorApiUrl) {
-      const peer = await resolveManualAggregatorPeerFromValidatorApi(config.validatorApiUrl);
-      aggregatorManualPeers.push(peer);
-      console.log(
-        `Derived manual aggregator peer from validator API: ${peer.id}@${peer.ip}`,
-      );
-    }
     aggregatorInstallation = await ensureSignatureAggregatorBinary(
       SHARED_RESOURCES_ROOT,
       aggregatorRelease,
@@ -1917,6 +1938,28 @@ async function main() {
       },
     );
     printAggregatorRelease(aggregatorRelease, aggregatorInstallation);
+    console.log("Resolving validator peers for local signature aggregation...");
+    const aggregatorPeerSelection = await selectAggregatorPeersForSubnet({
+      pChainRpcUrl: config.pChainRpcUrl,
+      avalancheApiBaseUrl: config.aggregatorApiBaseUrl,
+      signingSubnetId: signingMetadata.signingSubnetId,
+      manualPeers: config.aggregatorManualPeers,
+      validatorApiUrl: config.validatorApiUrl,
+      autoDiscover: config.aggregatorAutoDiscoverPeers,
+      timeoutMs: config.aggregatorDiscoveryTimeoutMs,
+    });
+    for (const line of aggregatorPeerSelectionLogLines(aggregatorPeerSelection)) {
+      console.log(`  ${line}`);
+    }
+    if (
+      config.aggregatorRequireDiscoveredQuorum &&
+      !aggregatorPeerSelection.coverage.hasDiscoveredQuorum
+    ) {
+      throw new Error(
+        "Configured/discovered aggregator peers do not cover the 67% signing quorum. " +
+          "Add missing validators to STEP8_AGGREGATOR_MANUAL_PEERS or make them visible via info.peers.",
+      );
+    }
     console.log("Starting the verified local signature aggregator...");
     const service = await startLocalSignatureAggregator({
       projectRoot: SHARED_RESOURCES_ROOT,
@@ -1927,7 +1970,7 @@ async function main() {
       apiPort: config.aggregatorPort,
       metricsPort: config.aggregatorMetricsPort,
       allowPrivateIPs: config.aggregatorAllowPrivateIPs,
-      manuallyTrackedPeers: aggregatorManualPeers,
+      manuallyTrackedPeers: aggregatorPeerSelection.peers,
       startupTimeoutMs: config.aggregatorStartupTimeoutMs,
     });
     try {

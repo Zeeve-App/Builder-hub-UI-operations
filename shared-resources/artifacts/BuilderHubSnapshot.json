@@ -1,16 +1,16 @@
 {
   "schemaVersion": 5,
-  "resolvedAt": "2026-08-04T11:06:02.432Z",
+  "resolvedAt": "2026-08-05T11:26:14.273Z",
   "repository": "ava-labs/builders-hub",
   "selection": {
     "strategy": "latest-successful-github-production-deployment",
     "environment": "Production",
-    "deploymentId": 5731468202,
-    "deploymentCreatedAt": "2026-08-03T18:25:14Z",
+    "deploymentId": 5751346309,
+    "deploymentCreatedAt": "2026-08-04T20:49:42Z",
     "deploymentStatus": "success",
-    "deploymentStatusCreatedAt": "2026-08-03T18:25:14Z",
-    "environmentUrl": "https://builder-lw2ri4wd9-ava-labs.vercel.app",
-    "commit": "1f641c9973f2497a64cc9e099b5eeec56a18d697",
+    "deploymentStatusCreatedAt": "2026-08-04T20:49:42Z",
+    "environmentUrl": "https://builder-pplqtgupk-ava-labs.vercel.app",
+    "commit": "fa04a31d9979be9938acfcd4d6e95c71880a1de9",
     "freshnessVerified": true
   },
   "validatorMessages": {
@@ -68,13 +68,13 @@
     "dependencyRange": "^0.2.0-alpha.3",
     "resolvedVersion": "0.2.0-alpha.3",
     "lockfilePath": "yarn.lock",
-    "lockfileSha256": "914a516ced22a5ec40a2c247be5768e2ba84795aded81000557f4625eeb4a039"
+    "lockfileSha256": "f4baf62aad43446b32512ede54d919a3626d2ec22ee6f5294c8e2e5052dab7ba"
   },
   "clientSdk": {
     "package": "@avalanche-sdk/client",
-    "dependencyRange": "^0.0.4-alpha.14",
-    "resolvedVersion": "0.0.4-alpha.17",
+    "dependencyRange": "^0.1.2",
+    "resolvedVersion": "0.1.2",
     "lockfilePath": "yarn.lock",
-    "lockfileSha256": "914a516ced22a5ec40a2c247be5768e2ba84795aded81000557f4625eeb4a039"
+    "lockfileSha256": "f4baf62aad43446b32512ede54d919a3626d2ec22ee6f5294c8e2e5052dab7ba"
   }
 }
