@@ -7,7 +7,6 @@ import {
   assertManagerOwnerIfConfigured,
   boolEnv,
   buildAccessListFromSignedWarp,
-  buildAvalancheCliAddValidatorLedgerCommand,
   buildCastSendCommand,
   buildPlatformCliRegisterCommand,
   buildSignedRegistrationCompletionWarp,
@@ -71,11 +70,8 @@ Required .env values:
   SHARED_RESOURCES_DIR defaults to ../shared-resources for UI artifacts and aggregator cache.
 
 Signer values:
-  SIGNER_MODE=private-key (default) uses PRIVATE_KEY for EVM and P-Chain signing.
-  PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY; P_CHAIN_PRIVATE_KEY_FILE can override only the P-Chain key.
-  SIGNER_MODE=ledger uses LEDGER_EVM_ADDRESS for Core-style direct Ledger EVM signing and LEDGER_P_CHAIN_ADDRESS as the default P-Chain owner.
-  Set EVM_LEDGER_BACKEND=cast only to force the older Foundry cast fallback for EVM phases.
-  EVM_SIGNER_MODE and P_CHAIN_SIGNER_MODE can override SIGNER_MODE independently.
+  PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY.
+  P_CHAIN_PRIVATE_KEY_FILE can override only the P-Chain key; otherwise the same private key signs EVM and P-Chain transactions.
 
 Owner values:
   REMAINING_BALANCE_OWNER_ADDRESSES and DISABLE_OWNER_ADDRESSES default to the active P-Chain signer address.
@@ -267,27 +263,6 @@ async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
     keyName: optionalEnv(env, "PLATFORM_CLI_KEY_NAME", ""),
   });
   const commandPath = await writeCommandRecord(OPERATION_ROOT, "add-pchain-platform-cli", command);
-  const ledgerCommand =
-    pChainSignerMode(env) === "ledger"
-      ? buildAvalancheCliAddValidatorLedgerCommand({
-          env,
-          rpcUrl,
-          subnet: subnetId(env),
-          evmTxHash,
-          nodeID: input.nodeID,
-          blsPublicKey: input.blsPublicKey,
-          blsProofOfPossession: input.blsProofOfPossession,
-          weight: input.weight,
-          balanceAvax: input.balanceAvax,
-          remainingBalanceOwner: input.remainingBalanceOwnerCli,
-          disableOwner: input.disableOwnerCli,
-          validatorManagerOwner: account.address,
-        })
-      : "";
-  const ledgerCommandPath = ledgerCommand
-    ? await writeCommandRecord(OPERATION_ROOT, "add-pchain-avalanche-cli-ledger", ledgerCommand)
-    : "";
-
   const data = {
     operation: "add-l1-validator",
     phase: "pchain",
@@ -299,45 +274,32 @@ async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
     aggregator: aggregation.aggregator,
     platformCliCommandPath: commandPath,
     platformCliCommand: command,
-    avalancheCliLedgerCommandPath: ledgerCommandPath,
-    avalancheCliLedgerCommand: ledgerCommand,
     network: settings.network,
   };
 
-  let ledgerResumeMessage = "";
   if (execute) {
-    if (pChainSignerMode(env) === "ledger") {
-      data.requiresManualLedgerPChainSubmission = true;
-      ledgerResumeMessage =
-        `P_CHAIN_SIGNER_MODE=ledger selected. Run the recorded Avalanche CLI Ledger command at ${ledgerCommandPath}, ` +
-        "then resume with: npm run execute:complete -- --pchain-tx <P_CHAIN_TX_ID>";
-      console.log(`  Ledger P-Chain command: ${ledgerCommandPath}`);
-    } else {
-      console.log("Submitting RegisterL1ValidatorTx to the P-Chain using the private key...");
-      const pchainResult = await submitRegisterL1ValidatorToPChain({
-        env,
-        signedWarpMessage: aggregation.signedMessage,
-        blsProofOfPossession: input.blsProofOfPossession,
-        balanceAvax: input.balanceAvax,
-      });
-      data.pChainTxId = pchainResult.txId;
-      data.pChainAddress = pchainResult.pChainAddress;
-      data.pChainSubmissionRpcUrl = pchainResult.pChainSubmissionRpcUrl;
-      data.pChainSubmissionFallbackFrom = pchainResult.pChainSubmissionFallbackFrom;
-      console.log(`  P-Chain tx ID: ${pchainResult.txId}`);
-      if (pchainResult.pChainSubmissionFallbackFrom) {
-        console.log(`  P-Chain submission fallback used: ${pchainResult.pChainSubmissionFallbackFrom} -> ${pchainResult.pChainSubmissionRpcUrl}`);
-      }
+    console.log("Submitting RegisterL1ValidatorTx to the P-Chain using the private key...");
+    const pchainResult = await submitRegisterL1ValidatorToPChain({
+      env,
+      signedWarpMessage: aggregation.signedMessage,
+      blsProofOfPossession: input.blsProofOfPossession,
+      balanceAvax: input.balanceAvax,
+    });
+    data.pChainTxId = pchainResult.txId;
+    data.pChainAddress = pchainResult.pChainAddress;
+    data.pChainSubmissionRpcUrl = pchainResult.pChainSubmissionRpcUrl;
+    data.pChainSubmissionFallbackFrom = pchainResult.pChainSubmissionFallbackFrom;
+    console.log(`  P-Chain tx ID: ${pchainResult.txId}`);
+    if (pchainResult.pChainSubmissionFallbackFrom) {
+      console.log(`  P-Chain submission fallback used: ${pchainResult.pChainSubmissionFallbackFrom} -> ${pchainResult.pChainSubmissionRpcUrl}`);
     }
   } else {
     console.log("  Check mode: P-Chain transaction was not submitted.");
     console.log(`  Platform CLI command: ${commandPath}`);
-    if (ledgerCommandPath) console.log(`  Avalanche CLI Ledger command: ${ledgerCommandPath}`);
   }
 
   const recordPath = await writeRecord(OPERATION_ROOT, "add-pchain", data);
   console.log(`  Record: ${recordPath}`);
-  if (ledgerResumeMessage) throw new Error(ledgerResumeMessage);
   return data;
 }
 
@@ -385,10 +347,7 @@ async function phaseComplete({ env, args, execute, pChainTxIdFromPrevious }) {
     accessList,
     rpcUrl,
     gasLimit: Number(optionalEnv(env, "COMPLETE_GAS_LIMIT", "2000000")),
-    chainId,
-    signerMode: evmSignerMode(env),
-    from: account.address,
-    ledgerDerivationPath: optionalEnv(env, ["LEDGER_DERIVATION_PATH", "LEDGER_EVM_DERIVATION_PATH"], ""),
+    chainId
   });
   const castPath = await writeCommandRecord(OPERATION_ROOT, "add-complete-cast", castCommand);
 

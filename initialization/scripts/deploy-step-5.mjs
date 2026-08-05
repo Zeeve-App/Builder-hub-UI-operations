@@ -30,11 +30,6 @@ import {
   loadPersistedUiSnapshot,
   resolveAndPersistLatestProductionUi,
 } from "../lib/builder-hub-ui.mjs";
-import {
-  castSend,
-  requireLedgerEvmAddress,
-  signerModeFromEnv,
-} from "../lib/signer-mode.mjs";
 import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-key-loader.mjs";
 
 const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -90,10 +85,8 @@ Direct invocation:
   node scripts/deploy-step-5.mjs --check
   node scripts/deploy-step-5.mjs --execute
 
-Set SIGNER_MODE=private-key (default) to sign from PRIVATE_KEY.
 Use PRIVATE_KEY_FILE instead of PRIVATE_KEY to read the signer key from a local file.
-Set SIGNER_MODE=ledger plus LEDGER_EVM_ADDRESS to sign EVM deployment transactions on a Ledger.
-Ledger EVM signing defaults to the Core-style direct SDK backend; set EVM_LEDGER_BACKEND=cast to force the older Foundry cast fallback.
+PRIVATE_KEY can also be set directly in .env.
 The production UI commit and artifacts are resolved from GitHub on every check/deploy run.
 `);
 }
@@ -131,20 +124,11 @@ function loadConfig() {
   }
 
   const chainId = positiveInteger("L1_CHAIN_ID", requiredEnv("L1_CHAIN_ID"));
-  const signerMode = signerModeFromEnv();
-  let privateKey = "";
-  let signerAddress = "";
-  if (signerMode === "ledger") {
-    signerAddress = requireLedgerEvmAddress();
-  } else {
-    privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
-  }
+  const privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
 
   return {
     rpcUrl,
     chainId,
-    signerMode,
-    signerAddress,
     privateKey,
     chainName: process.env.L1_CHAIN_NAME?.trim() || `Avalanche L1 ${chainId}`,
     nativeSymbol: process.env.NATIVE_TOKEN_SYMBOL?.trim() || "L1TOKEN",
@@ -158,10 +142,7 @@ function loadConfig() {
 }
 
 function makeClients(config) {
-  const account =
-    config.signerMode === "ledger"
-      ? { address: config.signerAddress, type: "ledger" }
-      : privateKeyToAccount(config.privateKey);
+  const account = privateKeyToAccount(config.privateKey);
   const chain = defineChain({
     id: config.chainId,
     name: config.chainName,
@@ -180,7 +161,7 @@ function makeClients(config) {
     account,
     chain,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: config.signerMode === "ledger" ? null : createWalletClient({ account, chain, transport }),
+    walletClient: createWalletClient({ account, chain, transport }),
   };
 }
 
@@ -270,7 +251,7 @@ function printPreflight(config, account, blockNumber, preflight) {
   console.log("Step 5 preflight passed");
   console.log(`  Chain: ${config.chainName} (${config.chainId})`);
   console.log(`  Latest block: ${blockNumber}`);
-  console.log(`  Signer (${config.signerMode}): ${account.address}`);
+  console.log(`  Signer (private-key): ${account.address}`);
   console.log(`  Balance: ${formatEther(preflight.balance)} ${config.nativeSymbol}`);
   console.log(`  Pending nonce: ${preflight.nonce}`);
   console.log(`  ValidatorMessages gas estimate: ${preflight.libraryGas}`);
@@ -357,7 +338,7 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
       rpcHost: new URL(config.rpcUrl).host,
     },
     deployer: account.address,
-    signerMode: config.signerMode,
+    signerMode: "private-key",
     artifactSource: {
       builderHubUi: uiSnapshot.provenance,
       validatorManager: {
@@ -379,28 +360,12 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
 
   try {
     console.log("\n[1/2] Deploying ValidatorMessages library...");
-    const libraryDeployData = encodeDeployData({
+    const libraryTxHash = await walletClient.deployContract({
       abi: validatorMessagesAbi,
       bytecode: validatorMessagesBytecode,
+      account,
+      chain,
     });
-    const libraryTxHash =
-      config.signerMode === "ledger"
-        ? (
-            await castSend({
-              rpcUrl: config.rpcUrl,
-              chainId: config.chainId,
-              from: account.address,
-              calldata: libraryDeployData,
-              create: true,
-              gasLimit: ((preflight.libraryGas * 120n) / 100n).toString(),
-            })
-          ).hash
-        : await walletClient.deployContract({
-            abi: validatorMessagesAbi,
-            bytecode: validatorMessagesBytecode,
-            account,
-            chain,
-          });
     console.log(`  Transaction: ${libraryTxHash}`);
     const libraryReceipt = await publicClient.waitForTransactionReceipt({
       hash: libraryTxHash,
@@ -427,72 +392,42 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
     console.log("\n[2/2] Linking and deploying ValidatorManager(Allowed)...");
     let managerTxHash;
     let managerResult = null;
-    if (config.signerMode === "ledger") {
-      const linkedManagerBytecode = linkBytecode(ValidatorManagerBytecode, libraryAddress);
-      const managerDeployData = encodeDeployData({
-        abi: ValidatorManagerAbi,
-        bytecode: linkedManagerBytecode,
-        args: [ICMInitializable.Allowed],
-      });
-      managerDeploymentDataHash = keccak256(managerDeployData);
-      managerTxHash = (
-        await castSend({
-          rpcUrl: config.rpcUrl,
-          chainId: config.chainId,
-          from: account.address,
-          calldata: managerDeployData,
-          create: true,
-          gasLimit: ((preflight.managerGas * 120n) / 100n).toString(),
-        })
-      ).hash;
-      record.contracts.validatorManager = {
-        transactionHash: managerTxHash,
-        linkedValidatorMessagesAddress: libraryAddress,
-        constructorArgument: 0,
-        deploymentDataKeccak256: managerDeploymentDataHash,
-        submissionBackend: "foundry-cast-ledger",
-        status: "broadcast",
-      };
-      await saveRecord(record);
-      console.log(`  Transaction: ${managerTxHash}`);
-    } else {
-      const sdkReceiptClient = {
-        waitForTransactionReceipt: ({ hash }) =>
-          publicClient.waitForTransactionReceipt({
-            hash,
-            confirmations: config.confirmations,
-            timeout: config.receiptTimeoutMs,
-          }),
-      };
-      const sdkWalletClient = {
-        account: walletClient.account,
-        chain: walletClient.chain,
-        deployContract: async (parameters) => {
-          const deploymentData = encodeDeployData({
-            abi: parameters.abi,
-            bytecode: parameters.bytecode,
-            args: parameters.args,
-          });
-          managerDeploymentDataHash = keccak256(deploymentData);
-          const transactionHash = await walletClient.deployContract(parameters);
-          record.contracts.validatorManager = {
-            transactionHash,
-            linkedValidatorMessagesAddress: libraryAddress,
-            constructorArgument: 0,
-            deploymentDataKeccak256: managerDeploymentDataHash,
-            status: "broadcast",
-          };
-          await saveRecord(record);
-          console.log(`  Transaction: ${transactionHash}`);
-          return transactionHash;
-        },
-      };
-      managerResult = await deployValidatorManager(sdkWalletClient, sdkReceiptClient, {
-        icmInitializable: ICMInitializable.Allowed,
-        validatorMessagesAddress: libraryAddress,
-      });
-      managerTxHash = managerResult.deployTxHash;
-    }
+    const sdkReceiptClient = {
+      waitForTransactionReceipt: ({ hash }) =>
+        publicClient.waitForTransactionReceipt({
+          hash,
+          confirmations: config.confirmations,
+          timeout: config.receiptTimeoutMs,
+        }),
+    };
+    const sdkWalletClient = {
+      account: walletClient.account,
+      chain: walletClient.chain,
+      deployContract: async (parameters) => {
+        const deploymentData = encodeDeployData({
+          abi: parameters.abi,
+          bytecode: parameters.bytecode,
+          args: parameters.args,
+        });
+        managerDeploymentDataHash = keccak256(deploymentData);
+        const transactionHash = await walletClient.deployContract(parameters);
+        record.contracts.validatorManager = {
+          transactionHash,
+          linkedValidatorMessagesAddress: libraryAddress,
+          constructorArgument: 0,
+          deploymentDataKeccak256: managerDeploymentDataHash,
+          status: "broadcast",
+        };
+        await saveRecord(record);
+        console.log(`  Transaction: ${transactionHash}`);
+        return transactionHash;
+      },
+    };
+    managerResult = await deployValidatorManager(sdkWalletClient, sdkReceiptClient, {
+      icmInitializable: ICMInitializable.Allowed,
+      validatorMessagesAddress: libraryAddress,
+    });
+    managerTxHash = managerResult.deployTxHash;
     const managerReceipt = await publicClient.getTransactionReceipt({ hash: managerTxHash });
     const managerAddress = await assertSuccessfulDeployment(
       publicClient,
@@ -516,8 +451,8 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
       linkedValidatorMessagesAddress: libraryAddress,
       constructorArgument: 0,
       deploymentDataKeccak256: managerDeploymentDataHash,
-      strictUiSdkPath: config.signerMode !== "ledger",
-      submissionBackend: config.signerMode === "ledger" ? "foundry-cast-ledger" : "viem-sdk-helper",
+      strictUiSdkPath: true,
+      submissionBackend: "viem-sdk-helper",
     };
     record.status = "complete";
     record.completedAt = new Date().toISOString();

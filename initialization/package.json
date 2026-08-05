@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Standalone private-key or Ledger signer for Avalanche Builder Hub deployment steps 5 through 8",
+  "description": "Standalone private-key signer for Avalanche Builder Hub deployment steps 5 through 8",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -27,11 +27,8 @@
     "validate": "node --check lib/builder-hub-ui.mjs && node --check lib/signature-aggregator.mjs && node --check lib/aggregator-peer-discovery.mjs && node --check lib/signer-mode.mjs && node --check scripts/deploy-step-5.mjs && node --check scripts/upgrade-proxy-step-6.mjs && node --check scripts/initialize-manager-step-7.mjs && node --check scripts/initialize-validator-set-step-8.mjs && node --check scripts/initialize-validator-set-step-8-local-validator.mjs && node --check scripts/sync-ui-artifact.mjs && node scripts/deploy-step-5.mjs --help && node scripts/upgrade-proxy-step-6.mjs --help && node scripts/initialize-manager-step-7.mjs --help && node scripts/initialize-validator-set-step-8.mjs --help && node scripts/initialize-validator-set-step-8-local-validator.mjs --help && node --test tests/*.test.mjs"
   },
   "dependencies": {
-    "@avalabs/hw-app-avalanche": "1.1.1",
     "@avalanche-sdk/client": "0.0.4-alpha.17",
     "@avalanche-sdk/interchain": "0.2.0-alpha.3",
-    "@ledgerhq/hw-app-eth": "6.45.18",
-    "@ledgerhq/hw-transport-node-hid": "6.33.5",
     "dotenv": "17.2.3",
     "viem": "2.55.4"
   }

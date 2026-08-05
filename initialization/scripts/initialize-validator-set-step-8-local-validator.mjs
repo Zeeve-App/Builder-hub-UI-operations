@@ -64,13 +64,7 @@ import {
   selectAggregatorPeersForSubnet,
 } from "../lib/aggregator-peer-discovery.mjs";
 import { resolveAndPersistLatestProductionUi } from "../lib/builder-hub-ui.mjs";
-import {
-  buildCastSignerCommandLines,
-  ledgerDerivationPath,
-  requireLedgerEvmAddress,
-  signerModeFromEnv,
-} from "../lib/signer-mode.mjs";
-import { sendLedgerEvmTransaction } from "../../shared-resources/lib/ledger-evm-signer.mjs";
+import { buildCastSignerCommandLines } from "../lib/signer-mode.mjs";
 import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-key-loader.mjs";
 import {
   aggregateLocalSignatures,
@@ -152,9 +146,7 @@ Required existing .env values:
   L1_RPC_URL, L1_CHAIN_ID
 
 Signer values:
-  SIGNER_MODE=private-key (default) uses PRIVATE_KEY.
   PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY to read the key from a local file.
-  SIGNER_MODE=ledger uses LEDGER_EVM_ADDRESS and defaults to STEP8_SUBMISSION_BACKEND=ledger-direct.
 
 Normally required for Step 8:
   STEP8_AVALANCHE_NETWORK        fuji (default) or mainnet
@@ -177,7 +169,7 @@ Optional Step 8 overrides/checks:
   STEP8_AGGREGATOR_STARTUP_TIMEOUT_MS=120000
   STEP8_AGGREGATION_TIMEOUT_MS=180000
   STEP8_GAS_LIMIT=2000000          Builder Hub's generated private-key transaction limit
-  STEP8_SUBMISSION_BACKEND=viem     viem (private-key default), ledger-direct (Ledger default), or cast
+  STEP8_SUBMISSION_BACKEND=viem     viem (default) or cast
   STEP8_MAX_FEE_PER_GAS_GWEI=       optional paired EIP-1559 fee override
   STEP8_MAX_PRIORITY_FEE_PER_GAS_GWEI=
   STEP8_VALIDATOR_API_URL=           optional actual validator API, e.g. http://host:9650
@@ -308,19 +300,8 @@ export function buildCastSendArgs({
   chainId,
   rpcUrl,
   privateKey,
-  signerMode = "private-key",
-  signerAddress,
-  derivationPath = "",
 }) {
-  const signerArgs =
-    signerMode === "ledger"
-      ? [
-          "--from",
-          signerAddress,
-          "--ledger",
-          ...(derivationPath ? ["--mnemonic-derivation-path", derivationPath] : []),
-        ]
-      : ["--private-key", privateKey];
+  const signerArgs = ["--private-key", privateKey];
   return [
     "send",
     proxyAddress,
@@ -348,9 +329,6 @@ export function renderBuilderUiCastCommand({
   accessList,
   gasLimit,
   rpcUrl,
-  signerMode = "private-key",
-  signerAddress,
-  derivationPath = "",
 }) {
   return [
     "# Requires Foundry >= 2024-09-16 (run foundryup to update)",
@@ -359,12 +337,7 @@ export function renderBuilderUiCastCommand({
     `  --access-list '${JSON.stringify(accessList)}' \\`,
     `  --gas-limit ${gasLimit} \\`,
     `  --rpc-url ${rpcUrl} \\`,
-    ...buildCastSignerCommandLines({
-      signerMode,
-      privateKeyVariable: "$PRIVATE_KEY",
-      from: signerAddress,
-      derivationPath,
-    }),
+    ...buildCastSignerCommandLines({ privateKeyVariable: "$PRIVATE_KEY" }),
   ].join("\n");
 }
 
@@ -378,17 +351,12 @@ async function saveBuilderUiCastCommand(config, preflight) {
     accessList: preflight.accessList,
     gasLimit: preflight.submissionGasLimit,
     rpcUrl: config.rpcUrl,
-    signerMode: config.signerMode,
-    signerAddress: config.signerAddress || undefined,
-    derivationPath: ledgerDerivationPath(process.env),
   });
   const contents = [
     "#!/usr/bin/env bash",
     "set -euo pipefail",
     "",
-    ...(config.signerMode === "ledger"
-      ? ["# Ledger mode: connect/unlock Ledger, open the Avalanche/Ethereum app, and confirm on-device."]
-      : [': "${PRIVATE_KEY:?Export PRIVATE_KEY before running this command}"']),
+    ': "${PRIVATE_KEY:?Export PRIVATE_KEY before running this command}"',
     "",
     command,
     "",
@@ -434,40 +402,12 @@ async function submitWithCast(config, castInstallation, preflight, nonce) {
     chainId: config.chainId,
     rpcUrl: config.rpcUrl,
     privateKey: config.privateKey,
-    signerMode: config.signerMode,
-    signerAddress: config.signerAddress,
-    derivationPath: ledgerDerivationPath(process.env),
   });
   try {
     const { stdout } = await runProcess(castInstallation.binary, args);
     return parseCastTransactionHash(stdout);
   } catch (error) {
     throw new Error(redactError(error, config));
-  }
-}
-
-async function submitWithLedgerDirect(config, clients, preflight, nonce) {
-  try {
-    const result = await sendLedgerEvmTransaction({
-      env: process.env,
-      packageRoot: PROJECT_ROOT,
-      publicClient: clients.publicClient,
-      rpcUrl: config.rpcUrl,
-      chainId: config.chainId,
-      chainName: config.chainName,
-      from: clients.account.address,
-      to: config.proxyAddress,
-      calldata: preflight.calldata,
-      accessList: preflight.accessList,
-      gasLimit: preflight.submissionGasLimit,
-      nonce,
-      maxFeePerGas: config.maxFeePerGas,
-      maxPriorityFeePerGas: config.maxPriorityFeePerGas,
-      warn: (message) => console.warn(`  ${message}`),
-    });
-    return result.hash;
-  } catch (error) {
-    throw new Error(redactError(error, config), { cause: error });
   }
 }
 
@@ -600,14 +540,8 @@ function validateCb58Id(name, value) {
 function loadBaseConfig() {
   const rpcUrl = validateUrl("L1_RPC_URL", requiredEnv("L1_RPC_URL"));
   const chainId = positiveInteger("L1_CHAIN_ID", requiredEnv("L1_CHAIN_ID"));
-  const signerMode = signerModeFromEnv();
-  let privateKey = "";
-  let signerAddress = "";
-  if (signerMode === "ledger") {
-    signerAddress = requireLedgerEvmAddress();
-  } else {
-    privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
-  }
+  const signerMode = "private-key";
+  const privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
 
   let networkName = process.env.STEP8_AVALANCHE_NETWORK?.trim().toLowerCase();
   if (!networkName) {
@@ -644,7 +578,6 @@ function loadBaseConfig() {
     rpcUrl,
     chainId,
     signerMode,
-    signerAddress,
     privateKey,
     chainName: process.env.L1_CHAIN_NAME?.trim() || `Avalanche L1 ${chainId}`,
     nativeSymbol: process.env.NATIVE_TOKEN_SYMBOL?.trim() || "L1TOKEN",
@@ -713,21 +646,12 @@ function loadBaseConfig() {
         BUILDER_PRIVATE_KEY_GAS_LIMIT.toString(),
       ),
     ),
-    submissionBackend: (() => {
-      const submissionBackend = enumValue(
-        "STEP8_SUBMISSION_BACKEND",
-        process.env.STEP8_SUBMISSION_BACKEND,
-        ["viem", "cast", "ledger-direct"],
-        signerMode === "ledger" ? "ledger-direct" : "viem",
-      );
-      if (signerMode === "ledger" && submissionBackend === "viem") {
-        throw new Error("STEP8_SUBMISSION_BACKEND=viem requires SIGNER_MODE=private-key. Use ledger-direct or cast for Ledger.");
-      }
-      if (signerMode !== "ledger" && submissionBackend === "ledger-direct") {
-        throw new Error("STEP8_SUBMISSION_BACKEND=ledger-direct requires SIGNER_MODE=ledger.");
-      }
-      return submissionBackend;
-    })(),
+    submissionBackend: enumValue(
+      "STEP8_SUBMISSION_BACKEND",
+      process.env.STEP8_SUBMISSION_BACKEND,
+      ["viem", "cast"],
+      "viem",
+    ),
     maxFeePerGas,
     maxPriorityFeePerGas,
     validatorApiUrl: process.env.STEP8_VALIDATOR_API_URL?.trim()
@@ -803,10 +727,7 @@ export function resolveStep7Handoff(
 }
 
 function makeClients(config) {
-  const account =
-    config.signerMode === "ledger"
-      ? { address: config.signerAddress, type: "ledger" }
-      : privateKeyToAccount(config.privateKey);
+  const account = privateKeyToAccount(config.privateKey);
   const chain = defineChain({
     id: config.chainId,
     name: config.chainName,
@@ -822,7 +743,7 @@ function makeClients(config) {
     account,
     chain,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: config.signerMode === "ledger" ? null : createWalletClient({ account, chain, transport }),
+    walletClient: createWalletClient({ account, chain, transport }),
   };
 }
 
@@ -1520,12 +1441,7 @@ async function executeStep8(
 ) {
   const { account, chain, publicClient, walletClient } = clients;
   const useCast = config.submissionBackend === "cast";
-  const useLedgerDirect = config.submissionBackend === "ledger-direct";
-  const submissionBackend = useCast
-    ? "foundry-cast-send"
-    : useLedgerDirect
-    ? "core-ledger-sdk-raw-transaction"
-    : "viem-wallet-client-march-2026-parity";
+  const submissionBackend = useCast ? "foundry-cast-send" : "viem-wallet-client-march-2026-parity";
   const marchArtifactParity = {
     validatorManager:
       uiSnapshot.provenance.validatorManager.fileSha256 ===
@@ -1546,17 +1462,11 @@ async function executeStep8(
       backend: submissionBackend,
       castBinary: castInstallation?.binary ?? null,
       castVersion: castInstallation?.version ?? null,
-      mode: useCast
-        ? "async-then-rpc-receipt"
-        : useLedgerDirect
-        ? "direct-ledger-sign-raw-transaction-then-rpc-receipt"
-        : "direct-writeContract-then-rpc-receipt",
+      mode: useCast ? "async-then-rpc-receipt" : "direct-writeContract-then-rpc-receipt",
       feeSelection:
         config.maxFeePerGas === undefined
           ? useCast
             ? "cast-rpc-auto"
-            : useLedgerDirect
-            ? "ledger-sdk-rpc-auto"
             : "viem-rpc-auto"
           : "explicit-eip1559-override",
       requestedMaxFeePerGas: config.maxFeePerGas ?? null,
@@ -1645,8 +1555,6 @@ async function executeStep8(
     console.log(
       useCast
         ? `  Submission: ${castInstallation.version} (${castInstallation.binary})`
-        : useLedgerDirect
-        ? "  Submission: Core-style direct Ledger SDK raw transaction"
         : "  Submission: direct Viem walletClient.writeContract (March 2026 UI path)",
     );
     console.log(`  Gas limit: ${preflight.submissionGasLimit} (Builder private-key path)`);
@@ -1676,8 +1584,6 @@ async function executeStep8(
     let broadcastHash;
     if (useCast) {
       broadcastHash = await submitWithCast(config, castInstallation, preflight, nonceState.latestNonce);
-    } else if (useLedgerDirect) {
-      broadcastHash = await submitWithLedgerDirect(config, clients, preflight, nonceState.latestNonce);
     } else {
       broadcastHash = await walletClient.writeContract(writeParameters);
     }
@@ -1884,9 +1790,7 @@ async function main() {
     );
     console.log(
       `Step 8 submission backend: ${
-        baseConfig.submissionBackend === "ledger-direct"
-          ? "Core-style direct Ledger SDK raw transaction"
-          : baseConfig.submissionBackend === "viem"
+        baseConfig.submissionBackend === "viem"
           ? "direct Viem writeContract (March UI parity)"
           : "Foundry cast (explicit override)"
       }`,

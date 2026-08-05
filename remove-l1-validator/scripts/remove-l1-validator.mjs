@@ -6,7 +6,6 @@ import {
   aggregateSignaturesForMessage,
   assertManagerOwnerIfConfigured,
   buildAccessListFromSignedWarp,
-  buildAvalancheCliRemoveValidatorLedgerCommand,
   buildCastSendCommand,
   buildPlatformCliSetWeightCommand,
   buildSignedRemovalCompletionWarp,
@@ -63,12 +62,8 @@ Required .env values:
   SHARED_RESOURCES_DIR defaults to ../shared-resources for UI artifacts and aggregator cache.
 
 Signer values:
-  SIGNER_MODE=private-key (default) uses PRIVATE_KEY for EVM and P-Chain signing.
-  PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY; P_CHAIN_PRIVATE_KEY_FILE can override only the P-Chain key.
-  SIGNER_MODE=ledger uses LEDGER_EVM_ADDRESS for Core-style direct Ledger EVM signing.
-  Set EVM_LEDGER_BACKEND=cast only to force the older Foundry cast fallback for EVM phases.
-  EVM_SIGNER_MODE and P_CHAIN_SIGNER_MODE can override SIGNER_MODE independently.
-  For P_CHAIN_SIGNER_MODE=ledger, set NODE_ID or VALIDATOR_NODE_ID so the recorded Avalanche CLI command can identify the validator.
+  PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY.
+  P_CHAIN_PRIVATE_KEY_FILE can override only the P-Chain key; otherwise the same private key signs EVM and P-Chain transactions.
 
 Endpoint values:
   AVALANCHE_API_BASE_URL points the signature aggregator at the validator node/API.
@@ -204,23 +199,6 @@ async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
     keyName: optionalEnv(env, "PLATFORM_CLI_KEY_NAME", ""),
   });
   const commandPath = await writeCommandRecord(OPERATION_ROOT, "remove-pchain-platform-cli", command);
-  const ledgerNodeID = optionalEnv(env, ["NODE_ID", "VALIDATOR_NODE_ID"], "");
-  if (pChainSignerMode(env) === "ledger" && !ledgerNodeID) {
-    throw new Error("P_CHAIN_SIGNER_MODE=ledger requires NODE_ID or VALIDATOR_NODE_ID for the recorded Avalanche CLI removeValidator command.");
-  }
-  const ledgerCommand =
-    pChainSignerMode(env) === "ledger"
-      ? buildAvalancheCliRemoveValidatorLedgerCommand({
-          env,
-          evmTxHash,
-          nodeID: ledgerNodeID,
-          validatorManagerOwner: account.address,
-        })
-      : "";
-  const ledgerCommandPath = ledgerCommand
-    ? await writeCommandRecord(OPERATION_ROOT, "remove-pchain-avalanche-cli-ledger", ledgerCommand)
-    : "";
-
   const data = {
     operation: "remove-l1-validator",
     phase: "pchain",
@@ -232,38 +210,25 @@ async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
     aggregator: aggregation.aggregator,
     platformCliCommandPath: commandPath,
     platformCliCommand: command,
-    avalancheCliLedgerCommandPath: ledgerCommandPath,
-    avalancheCliLedgerCommand: ledgerCommand,
     network: settings.network,
   };
 
-  let ledgerResumeMessage = "";
   if (execute) {
-    if (pChainSignerMode(env) === "ledger") {
-      data.requiresManualLedgerPChainSubmission = true;
-      ledgerResumeMessage =
-        `P_CHAIN_SIGNER_MODE=ledger selected. Run the recorded Avalanche CLI Ledger command at ${ledgerCommandPath}, ` +
-        "then resume with: npm run execute:complete -- --pchain-tx <P_CHAIN_TX_ID>";
-      console.log(`  Ledger P-Chain command: ${ledgerCommandPath}`);
-    } else {
-      console.log("Submitting SetL1ValidatorWeightTx to the P-Chain using the private key...");
-      const pchainResult = await submitSetL1ValidatorWeightToPChain({
-        env,
-        signedWarpMessage: aggregation.signedMessage,
-      });
-      data.pChainTxId = pchainResult.txId;
-      data.pChainAddress = pchainResult.pChainAddress;
-      console.log(`  P-Chain tx ID: ${pchainResult.txId}`);
-    }
+    console.log("Submitting SetL1ValidatorWeightTx to the P-Chain using the private key...");
+    const pchainResult = await submitSetL1ValidatorWeightToPChain({
+      env,
+      signedWarpMessage: aggregation.signedMessage,
+    });
+    data.pChainTxId = pchainResult.txId;
+    data.pChainAddress = pchainResult.pChainAddress;
+    console.log(`  P-Chain tx ID: ${pchainResult.txId}`);
   } else {
     console.log("  Check mode: P-Chain transaction was not submitted.");
     console.log(`  Platform CLI command: ${commandPath}`);
-    if (ledgerCommandPath) console.log(`  Avalanche CLI Ledger command: ${ledgerCommandPath}`);
   }
 
   const recordPath = await writeRecord(OPERATION_ROOT, "remove-pchain", data);
   console.log(`  Record: ${recordPath}`);
-  if (ledgerResumeMessage) throw new Error(ledgerResumeMessage);
   return data;
 }
 
@@ -303,10 +268,7 @@ async function phaseComplete({ env, args, execute, pChainTxIdFromPrevious }) {
     accessList,
     rpcUrl,
     gasLimit: Number(optionalEnv(env, "COMPLETE_GAS_LIMIT", "2000000")),
-    chainId,
-    signerMode: evmSignerMode(env),
-    from: account.address,
-    ledgerDerivationPath: optionalEnv(env, ["LEDGER_DERIVATION_PATH", "LEDGER_EVM_DERIVATION_PATH"], ""),
+    chainId
   });
   const castPath = await writeCommandRecord(OPERATION_ROOT, "remove-complete-cast", castCommand);
 

@@ -10,7 +10,6 @@ import {
   createPublicClient,
   createWalletClient,
   defineChain,
-  encodeFunctionData,
   formatEther,
   getAddress,
   http,
@@ -24,11 +23,6 @@ import {
   EIP1967_ADMIN_SLOT,
   resolveAndPersistLatestProductionUi,
 } from "../lib/builder-hub-ui.mjs";
-import {
-  castSend,
-  requireLedgerEvmAddress,
-  signerModeFromEnv,
-} from "../lib/signer-mode.mjs";
 import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-key-loader.mjs";
 
 const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -59,10 +53,8 @@ Required .env values:
   L1_RPC_URL, L1_CHAIN_ID
 
 Signer values:
-  SIGNER_MODE=private-key (default) uses PRIVATE_KEY.
   PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY to read the key from a local file.
-  SIGNER_MODE=ledger uses LEDGER_EVM_ADDRESS and submits the EVM transaction through the Core-style direct Ledger SDK backend.
-  Set EVM_LEDGER_BACKEND=cast only to force the older Foundry cast fallback.
+  PRIVATE_KEY can also be set directly in .env.
 
 Optional Step 6 values:
   STEP6_PROXY_ADDRESS            Explicit proxy; defaults to Glacier or 0xfacade...0000
@@ -125,14 +117,7 @@ function loadBaseConfig() {
   }
 
   const chainId = positiveInteger("L1_CHAIN_ID", requiredEnv("L1_CHAIN_ID"));
-  const signerMode = signerModeFromEnv();
-  let privateKey = "";
-  let signerAddress = "";
-  if (signerMode === "ledger") {
-    signerAddress = requireLedgerEvmAddress();
-  } else {
-    privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
-  }
+  const privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
 
   const glacierNetwork = process.env.STEP6_AVALANCHE_NETWORK?.trim() || "testnet";
   if (!["testnet", "mainnet"].includes(glacierNetwork)) {
@@ -142,8 +127,6 @@ function loadBaseConfig() {
   return {
     rpcUrl,
     chainId,
-    signerMode,
-    signerAddress,
     privateKey,
     chainName: process.env.L1_CHAIN_NAME?.trim() || `Avalanche L1 ${chainId}`,
     nativeSymbol: process.env.NATIVE_TOKEN_SYMBOL?.trim() || "L1TOKEN",
@@ -275,10 +258,7 @@ export async function resolveProxyAddress({
 }
 
 function makeClients(config) {
-  const account =
-    config.signerMode === "ledger"
-      ? { address: config.signerAddress, type: "ledger" }
-      : privateKeyToAccount(config.privateKey);
+  const account = privateKeyToAccount(config.privateKey);
   const chain = defineChain({
     id: config.chainId,
     name: config.chainName,
@@ -294,7 +274,7 @@ function makeClients(config) {
     account,
     chain,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: config.signerMode === "ledger" ? null : createWalletClient({ account, chain, transport }),
+    walletClient: createWalletClient({ account, chain, transport }),
   };
 }
 
@@ -458,7 +438,7 @@ function printPreflight(config, account, blockNumber, preflight) {
   console.log("Step 6 preflight passed");
   console.log(`  Chain: ${config.chainName} (${config.chainId})`);
   console.log(`  Latest block: ${blockNumber}`);
-  console.log(`  Signer (${config.signerMode}): ${account.address}`);
+  console.log(`  Signer (private-key): ${account.address}`);
   console.log(`  Proxy: ${preflight.proxyAddress} (${config.proxyResolution.source})`);
   console.log(`  ProxyAdmin: ${preflight.proxyAdminAddress}`);
   console.log(`  ProxyAdmin owner: ${preflight.proxyAdminOwner}`);
@@ -512,7 +492,7 @@ async function executeUpgrade(config, clients, preflight, uiSnapshot) {
       rpcHost: new URL(config.rpcUrl).host,
     },
     signer: account.address,
-    signerMode: config.signerMode,
+    signerMode: "private-key",
     artifactSource: { builderHubUi: uiSnapshot.provenance },
     inputResolution: {
       proxy: config.proxyResolution,
@@ -548,30 +528,14 @@ async function executeUpgrade(config, clients, preflight, uiSnapshot) {
 
     await saveRecord(record);
     console.log("\nBroadcasting ProxyAdmin.upgrade(proxy, implementation)...");
-    const transactionHash =
-      config.signerMode === "ledger"
-        ? (
-            await castSend({
-              rpcUrl: config.rpcUrl,
-              chainId: config.chainId,
-              from: account.address,
-              to: preflight.proxyAdminAddress,
-              calldata: encodeFunctionData({
-                abi: proxyAdminAbi,
-                functionName: "upgrade",
-                args: [preflight.proxyAddress, preflight.implementationAddress],
-              }),
-              gasLimit: ((preflight.gasEstimate * 120n) / 100n).toString(),
-            })
-          ).hash
-        : await walletClient.writeContract({
-            address: preflight.proxyAdminAddress,
-            abi: proxyAdminAbi,
-            functionName: "upgrade",
-            args: [preflight.proxyAddress, preflight.implementationAddress],
-            chain,
-            account,
-          });
+    const transactionHash = await walletClient.writeContract({
+      address: preflight.proxyAdminAddress,
+      abi: proxyAdminAbi,
+      functionName: "upgrade",
+      args: [preflight.proxyAddress, preflight.implementationAddress],
+      chain,
+      account,
+    });
     record.upgrade = { transactionBroadcast: true, transactionHash, status: "broadcast" };
     await saveRecord(record);
     console.log(`  Transaction: ${transactionHash}`);

@@ -48,10 +48,6 @@ import {
   startLocalSignatureAggregator,
 } from "./signature-aggregator.mjs";
 import {
-  ledgerEvmBackend,
-  sendLedgerEvmTransaction,
-} from "../../shared-resources/lib/ledger-evm-signer.mjs";
-import {
   loadPChainPrivateKeyFromEnvOrFile,
   loadPrivateKeyFromEnvOrFile,
 } from "../../shared-resources/lib/private-key-loader.mjs";
@@ -176,143 +172,12 @@ export function enumEnv(env, names, defaultValue, allowedValues, description) {
   return value;
 }
 
-export function evmSignerMode(env) {
-  return enumEnv(
-    env,
-    ["EVM_SIGNER_MODE", "SIGNER_MODE"],
-    "private-key",
-    ["private-key", "ledger"],
-    "EVM signer mode",
-  );
+export function evmSignerMode(_env) {
+  return "private-key";
 }
 
-export function pChainSignerMode(env) {
-  return enumEnv(
-    env,
-    ["P_CHAIN_SIGNER_MODE", "PCHAIN_SIGNER_MODE", "SIGNER_MODE"],
-    "private-key",
-    ["private-key", "ledger"],
-    "P-Chain signer mode",
-  );
-}
-
-export function ledgerEvmAddress(env) {
-  return requiredAddress(
-    requiredEnv(env, ["LEDGER_EVM_ADDRESS", "EVM_SIGNER_ADDRESS", "SIGNER_ADDRESS"], "Ledger EVM signer address"),
-    "Ledger EVM signer address",
-  );
-}
-
-export function ledgerPChainAddress(env) {
-  return requiredEnv(
-    env,
-    ["LEDGER_P_CHAIN_ADDRESS", "P_CHAIN_SIGNER_ADDRESS", "PCHAIN_SIGNER_ADDRESS"],
-    "Ledger P-Chain signer address",
-  );
-}
-
-export function castBinary(env) {
-  return optionalEnv(env, ["CAST_BINARY", "FOUNDRY_CAST_BINARY"], "cast");
-}
-
-export function avalancheCliBinary(env) {
-  return optionalEnv(env, ["AVALANCHE_CLI_BINARY", "AVALANCHE_BINARY"], "avalanche");
-}
-
-function quoteShell(value) {
-  return `'${String(value).replaceAll("'", "'\"'\"'")}'`;
-}
-
-function parseTransactionHash(output) {
-  const match = String(output).match(/0x[0-9a-fA-F]{64}/);
-  if (!match) throw new Error(`Could not find transaction hash in command output: ${String(output).slice(0, 500)}`);
-  return match[0];
-}
-
-function formatCastSendError(error) {
-  const stdout = String(error?.stdout || "").trim();
-  const stderr = String(error?.stderr || "").trim();
-  const message = String(error?.message || "").trim();
-  const combined = [stderr, stdout, message].filter(Boolean).join("\n");
-  const lines = ["Foundry cast failed while requesting a Ledger-backed EVM transaction signature."];
-
-  if (/APDU Response error|APDU_CODE|0x6a80|data invalid|6984/i.test(combined)) {
-    lines.push(
-      "Ledger returned an APDU data-invalid response. Public-key reads may still work, but the app rejected this contract transaction payload.",
-      "On the physical Ledger, open the Avalanche app settings and enable Blind signing / Contract data if that option is available, then retry.",
-      "If the Avalanche app/firmware still rejects the payload, use the Ethereum app/another Ledger or switch the EVM signer to private-key mode for this EVM transaction.",
-    );
-  } else if (/empty response|could not connect|ledger device/i.test(combined)) {
-    lines.push("Check that the Ledger is connected, unlocked, and that no other wallet application is using it.");
-  }
-
-  if (stderr) lines.push(`cast stderr: ${stderr.slice(0, 1200)}`);
-  else if (stdout) lines.push(`cast stdout: ${stdout.slice(0, 1200)}`);
-  else if (message) lines.push(`cast error: ${message.split("\n")[0]}`);
-  return lines.join("\n");
-}
-
-function ledgerCastArgs(env, fromAddress) {
-  const args = ["--ledger", "--from", fromAddress];
-  const derivationPath = optionalEnv(env, ["LEDGER_DERIVATION_PATH", "LEDGER_EVM_DERIVATION_PATH"], "");
-  if (derivationPath) args.push("--mnemonic-derivation-path", derivationPath);
-  return args;
-}
-
-export async function sendEvmWithCast({
-  env,
-  publicClient,
-  to,
-  calldata,
-  accessList,
-  gasLimit,
-  rpcUrl,
-  chainId,
-  from,
-}) {
-  const backend = ledgerEvmBackend(env);
-  if (backend === "core") {
-    const result = await sendLedgerEvmTransaction({
-      env,
-      packageRoot: PACKAGE_ROOT,
-      publicClient,
-      rpcUrl,
-      chainId,
-      from,
-      to,
-      calldata,
-      accessList,
-      gasLimit,
-      warn: (message) => console.warn(`  ${message}`),
-    });
-    const receipt = await waitForEvmReceipt(publicClient, result.hash, env);
-    return { hash: result.hash, receipt, ledger: result };
-  }
-
-  const args = [
-    "send",
-    "--rpc-url",
-    rpcUrl,
-    "--chain",
-    String(chainId),
-    ...ledgerCastArgs(env, from),
-    "--async",
-  ];
-  if (accessList) args.push("--access-list", JSON.stringify(accessList));
-  if (gasLimit) args.push("--gas-limit", String(gasLimit));
-  if (boolEnv(env, "CAST_LEGACY", false)) args.push("--legacy");
-  args.push(to, calldata);
-
-  let stdout;
-  let stderr;
-  try {
-    ({ stdout, stderr } = await execFileAsync(castBinary(env), args, { maxBuffer: 8 * 1024 * 1024 }));
-  } catch (error) {
-    throw new Error(formatCastSendError(error), { cause: error });
-  }
-  const hash = parseTransactionHash(`${stdout}\n${stderr}`);
-  const receipt = await waitForEvmReceipt(publicClient, hash, env);
-  return { hash, receipt, commandArgs: args, stdout, stderr };
+export function pChainSignerMode(_env) {
+  return "private-key";
 }
 
 export function resolveSharedResourcesRoot(operationRoot, env = process.env) {
@@ -438,10 +303,7 @@ export function createL1Clients(env) {
   const chainId = Number(requiredEnv(env, "L1_CHAIN_ID", "L1 EVM chain ID"));
   if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error("L1_CHAIN_ID must be a positive number.");
   const signerMode = evmSignerMode(env);
-  const account =
-    signerMode === "ledger"
-      ? { address: ledgerEvmAddress(env), type: "ledger" }
-      : privateKeyToAccount(loadPrivateKeyFromEnvOrFile({ env, baseDir: PACKAGE_ROOT }));
+  const account = privateKeyToAccount(loadPrivateKeyFromEnvOrFile({ env, baseDir: PACKAGE_ROOT }));
   const chain = defineChain({
     id: chainId,
     name: optionalEnv(env, "L1_CHAIN_NAME", `Avalanche L1 ${chainId}`),
@@ -460,22 +322,13 @@ export function createL1Clients(env) {
     chain,
     account,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: signerMode === "ledger" ? null : createWalletClient({ account, chain, transport }),
+    walletClient: createWalletClient({ account, chain, transport }),
   };
 }
 
 export function createPChainWallet(env) {
   const signerMode = pChainSignerMode(env);
   const settings = networkSettings(env);
-  if (signerMode === "ledger") {
-    return {
-      ...settings,
-      signerMode,
-      account: null,
-      client: null,
-      pChainAddress: ledgerPChainAddress(env),
-    };
-  }
   const privateKey = loadPChainPrivateKeyFromEnvOrFile({ env, baseDir: PACKAGE_ROOT });
   const account = privateKeyToAvalancheAccount(privateKey);
   const client = createAvalancheWalletClient({
@@ -598,36 +451,16 @@ export async function simulateAndMaybeWrite({
     ...(accessList ? { accessList } : {}),
     ...(gasLimit ? { gas: gasLimit } : {}),
   };
-  const signerAddress = account?.address ?? account;
-  const signerMode = evmSignerMode(env);
-  const simulationAccount = signerMode === "ledger" ? signerAddress : account;
-
   const simulation = await publicClient.simulateContract({
     address,
     abi,
     functionName,
     args,
-    account: simulationAccount,
+    account,
     ...transactionOverrides,
   });
 
   if (!execute) return { simulation, hash: null, receipt: null };
-
-  if (signerMode === "ledger") {
-    const calldata = encodeFunctionData({ abi, functionName, args });
-    const castResult = await sendEvmWithCast({
-      env,
-      publicClient,
-      to: address,
-      calldata,
-      accessList,
-      gasLimit: gasLimit ? gasLimit.toString() : undefined,
-      rpcUrl: publicClient.chain.rpcUrls.default.http[0],
-      chainId: publicClient.chain.id,
-      from: signerAddress,
-    });
-    return { simulation, hash: castResult.hash, receipt: castResult.receipt, cast: castResult };
-  }
 
   if (!walletClient) throw new Error("Missing wallet client for private-key EVM signing.");
 
@@ -677,103 +510,6 @@ export function buildPlatformCliSetWeightCommand({ signedWarpMessage, network, k
   ].join("\n");
 }
 
-function avalancheNetworkFlag(network) {
-  return network === "mainnet" ? "--mainnet" : "--fuji";
-}
-
-function avalancheLedgerCommandSuffix(env) {
-  const lines = ["  --ledger"];
-  const ledgerAddrs = optionalEnv(env, ["LEDGER_P_CHAIN_ADDRESSES", "LEDGER_ADDRESSES"], "");
-  if (ledgerAddrs) lines.splice(0, 0, `  --ledger-addrs ${quoteShell(ledgerAddrs)} \\`);
-  return lines;
-}
-
-function signatureAggregatorCliFlags(env) {
-  const flags = [];
-  const endpoint = optionalEnv(env, "SIGNATURE_AGGREGATOR_BASE_URL", "");
-  const version = optionalEnv(env, "SIGNATURE_AGGREGATOR_RELEASE_TAG", "");
-  if (endpoint) flags.push(`  --signature-aggregator-endpoint ${quoteShell(endpoint)} \\`);
-  if (version) flags.push(`  --signature-aggregator-version ${quoteShell(version.replace(/^signature-aggregator-v/, ""))} \\`);
-  return flags;
-}
-
-export function buildAvalancheCliAddValidatorLedgerCommand({
-  env,
-  rpcUrl,
-  subnet,
-  evmTxHash,
-  nodeID,
-  blsPublicKey,
-  blsProofOfPossession,
-  weight,
-  balanceAvax,
-  remainingBalanceOwner,
-  disableOwner,
-  validatorManagerOwner,
-}) {
-  const settings = networkSettings(env);
-  return [
-    `${avalancheCliBinary(env)} blockchain addValidator \\`,
-    `  ${avalancheNetworkFlag(settings.network)} \\`,
-    `  --rpc ${quoteShell(rpcUrl)} \\`,
-    `  --subnet-id ${quoteShell(subnet)} \\`,
-    "  --external-evm-signature \\",
-    `  --initiate-tx-hash ${quoteShell(evmTxHash)} \\`,
-    `  --node-id ${quoteShell(nodeID)} \\`,
-    `  --bls-public-key ${quoteShell(blsPublicKey)} \\`,
-    `  --bls-proof-of-possession ${quoteShell(blsProofOfPossession)} \\`,
-    `  --weight ${weight.toString()} \\`,
-    `  --balance ${balanceAvax} \\`,
-    `  --remaining-balance-owner ${quoteShell(remainingBalanceOwner)} \\`,
-    `  --disable-owner ${quoteShell(disableOwner)} \\`,
-    ...(validatorManagerOwner ? [`  --validator-manager-owner ${quoteShell(validatorManagerOwner)} \\`] : []),
-    ...signatureAggregatorCliFlags(env),
-    ...avalancheLedgerCommandSuffix(env),
-  ].join("\n");
-}
-
-export function buildAvalancheCliRemoveValidatorLedgerCommand({
-  env,
-  evmTxHash,
-  nodeID,
-  validatorManagerOwner,
-}) {
-  const settings = networkSettings(env);
-  const blockchainName = optionalEnv(env, ["BLOCKCHAIN_NAME", "AVALANCHE_CLI_BLOCKCHAIN_NAME"], "");
-  return [
-    `${avalancheCliBinary(env)} blockchain removeValidator${blockchainName ? ` ${quoteShell(blockchainName)}` : ""} \\`,
-    `  ${avalancheNetworkFlag(settings.network)} \\`,
-    "  --external-evm-signature \\",
-    `  --initiate-tx-hash ${quoteShell(evmTxHash)} \\`,
-    `  --node-id ${quoteShell(nodeID)} \\`,
-    ...(validatorManagerOwner ? [`  --validator-manager-owner ${quoteShell(validatorManagerOwner)} \\`] : []),
-    ...signatureAggregatorCliFlags(env),
-    ...avalancheLedgerCommandSuffix(env),
-  ].join("\n");
-}
-
-export function buildAvalancheCliChangeWeightLedgerCommand({
-  env,
-  evmTxHash,
-  nodeID,
-  newWeight,
-  validatorManagerOwner,
-}) {
-  const settings = networkSettings(env);
-  const blockchainName = optionalEnv(env, ["BLOCKCHAIN_NAME", "AVALANCHE_CLI_BLOCKCHAIN_NAME"], "");
-  return [
-    `${avalancheCliBinary(env)} blockchain changeWeight${blockchainName ? ` ${quoteShell(blockchainName)}` : ""} \\`,
-    `  ${avalancheNetworkFlag(settings.network)} \\`,
-    "  --external-evm-signature \\",
-    `  --initiate-tx-hash ${quoteShell(evmTxHash)} \\`,
-    `  --node-id ${quoteShell(nodeID)} \\`,
-    `  --weight ${newWeight.toString()} \\`,
-    ...(validatorManagerOwner ? [`  --validator-manager-owner ${quoteShell(validatorManagerOwner)} \\`] : []),
-    ...signatureAggregatorCliFlags(env),
-    ...avalancheLedgerCommandSuffix(env),
-  ].join("\n");
-}
-
 export function buildCastSendCommand({
   address,
   calldata,
@@ -781,20 +517,10 @@ export function buildCastSendCommand({
   rpcUrl,
   gasLimit = 2_000_000,
   chainId,
-  signerMode = "private-key",
-  from,
-  ledgerDerivationPath = "",
 }) {
   const accessListArg = accessList ? `  --access-list '${JSON.stringify(accessList)}' \\` : null;
   const chainArg = chainId ? [`  --chain ${chainId} \\`] : [];
-  const signerArgs =
-    signerMode === "ledger"
-      ? [
-          `  --from ${from} \\`,
-          "  --ledger" + (ledgerDerivationPath ? " \\" : ""),
-          ...(ledgerDerivationPath ? [`  --mnemonic-derivation-path ${quoteShell(ledgerDerivationPath)}`] : []),
-        ]
-      : ["  --private-key \"$PRIVATE_KEY\""];
+  const signerArgs = ["  --private-key \"$PRIVATE_KEY\""];
   return [
     `cast send ${address} \\`,
     `  ${calldata} \\`,
@@ -1152,12 +878,6 @@ export async function aggregateSignaturesForMessage({
 
 export async function submitRegisterL1ValidatorToPChain({ env, signedWarpMessage, blsProofOfPossession, balanceAvax }) {
   const pchain = createPChainWallet(env);
-  if (pchain.signerMode === "ledger") {
-    throw new Error(
-      "P_CHAIN_SIGNER_MODE=ledger cannot be signed by the current JS SDK path. " +
-        "Run the recorded Platform CLI command with a Ledger-backed key, or switch P_CHAIN_SIGNER_MODE=private-key for automated P-Chain submission.",
-    );
-  }
   const context = await maybeFetchPChainWalletContext(env);
   const txRequest = await pchain.client.pChain.prepareRegisterL1ValidatorTxn({
     initialBalanceInNanoAvax: avaxToNanoAvax(Number(balanceAvax)),
@@ -1175,12 +895,6 @@ export async function submitRegisterL1ValidatorToPChain({ env, signedWarpMessage
 
 export async function submitSetL1ValidatorWeightToPChain({ env, signedWarpMessage }) {
   const pchain = createPChainWallet(env);
-  if (pchain.signerMode === "ledger") {
-    throw new Error(
-      "P_CHAIN_SIGNER_MODE=ledger cannot be signed by the current JS SDK path. " +
-        "Run the recorded Platform CLI command with a Ledger-backed key, then resume the script with --phase complete --pchain-tx <txID>.",
-    );
-  }
   const context = await maybeFetchPChainWalletContext(env);
   const txRequest = await pchain.client.pChain.prepareSetL1ValidatorWeightTxn({
     message: requiredHex(signedWarpMessage, "signed Warp message"),

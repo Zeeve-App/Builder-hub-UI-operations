@@ -28,10 +28,9 @@
 - Script syntax check passes with `node --check`.
 - Runtime validation depends on live L1/P-Chain state and validator signature availability.
 
-## 2026-07-29 update — Ledger signer support
+## 2026-08-05 update — private-key-only signer support
 
-- Added `.env` signer selection with `SIGNER_MODE=private-key` as the default and `SIGNER_MODE=ledger` for Ledger-backed EVM submission.
-- `initiate` and `complete` can now submit EVM transactions through the Core-style direct Ledger SDK backend by default.
-- `EVM_LEDGER_BACKEND=cast` remains available as an explicit fallback for EVM phases.
-- `pchain` remains private-key automated through the current JS SDK; when `P_CHAIN_SIGNER_MODE=ledger`, the script records an Avalanche CLI Ledger command and stops with a resume instruction.
-- Validation passed with `npm run validate`.
+- Removed hardware-wallet signer branches, hardware-wallet dependencies, and hardware-wallet environment flags.
+- EVM submissions now use the configured private key only.
+- P-Chain submissions now use the configured private key, with `P_CHAIN_PRIVATE_KEY_FILE` still available when the P-Chain key must differ from the EVM key.
+

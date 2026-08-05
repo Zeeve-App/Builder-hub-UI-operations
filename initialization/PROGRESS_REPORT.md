@@ -253,15 +253,12 @@ deployments/replace-pending-step8.sh --execute
 The helper derives the signer and current pending nonce from `.env`; it will not send
 anything when latest and pending nonce already match.
 
-## 2026-07-29 update — Ledger signer support
+## 2026-08-05 update — private-key-only signer support
 
-- Added `.env` signer selection with `SIGNER_MODE=private-key` as the default and `SIGNER_MODE=ledger` for Ledger-backed EVM submission.
-- Added `lib/signer-mode.mjs` for shared Ledger backend selection.
-- Step 5 Ledger mode deploys the exact UI-resolved creation bytecode through the Core-style direct Ledger SDK backend by default.
-- Steps 6 and 7 Ledger mode submit the same simulated calldata through the Core-style direct Ledger SDK backend by default.
-- Step 8 Ledger mode defaults to `STEP8_SUBMISSION_BACKEND=ledger-direct` and still renders Ledger-compatible manual cast commands when requested.
-- `EVM_LEDGER_BACKEND=cast` remains available as an explicit fallback for EVM phases.
-- Validation passed: initialization package `npm run validate` completed with 39 tests passing.
+- Removed hardware-wallet signer branches, hardware-wallet dependencies, and hardware-wallet environment flags.
+- EVM submissions now use the configured private key only.
+- P-Chain submissions now use the configured private key, with `P_CHAIN_PRIVATE_KEY_FILE` still available when the P-Chain key must differ from the EVM key.
+
 
 ## 2026-08-05 update — successful two-validator Step 5–8 initialization test
 

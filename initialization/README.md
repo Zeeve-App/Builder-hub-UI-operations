@@ -5,7 +5,7 @@ This folder recreates **steps 5 through 8** of the Avalanche Builder Hub permiss
 1. `ValidatorMessages` library
 2. `ValidatorManager` implementation linked to that library, with constructor argument `ICMInitializable.Allowed` (`0`)
 
-It does not use a browser wallet. By default, a Viem local account signs transactions from the private key in `.env`. If `SIGNER_MODE=ledger` is selected, the EVM transactions are signed with a Core-style direct Ledger SDK backend and broadcast as raw transactions. Foundry `cast --ledger` remains available only as an explicit fallback.
+It does not use a browser wallet. A Viem local account signs transactions from the private key configured in `.env` or `PRIVATE_KEY_FILE`.
 
 Step 6 upgrades the existing conversion-registered proxy to the Step 5 implementation. Step 7 initializes that proxy's owner, Subnet ID, and churn settings exactly once. Step 8 reconstructs the existing P-Chain conversion, collects validator BLS signatures with a short-lived local signature aggregator, and imports the initial validator set through the proxy. None of these scripts deploys a replacement proxy or sends a P-Chain transaction.
 
@@ -67,7 +67,7 @@ Sources:
 - Node.js 20 or newer
 - A working EVM RPC URL for the target Avalanche L1
 - The target L1 EVM chain ID
-- A signing account, either as `PRIVATE_KEY` or a Ledger account configured with `SIGNER_MODE=ledger` and `LEDGER_EVM_ADDRESS`, that:
+- A signing account configured as `PRIVATE_KEY_FILE` or `PRIVATE_KEY` that:
   - has enough L1 native token for two contract deployments;
   - is permitted by the transaction/deployer allowlist, if the L1 enables one.
 - The L1 must be producing blocks and accepting contract deployments.
@@ -111,19 +111,6 @@ PRIVATE_KEY_FILE=/absolute/path/to/private-key.txt
 # Or, less preferred:
 # PRIVATE_KEY=0xYOUR_64_HEX_CHARACTER_PRIVATE_KEY
 
-# Signer selection
-# private-key keeps the previous behavior. ledger signs EVM transactions with the Core-style Ledger SDK backend.
-SIGNER_MODE=private-key
-# LEDGER_EVM_ADDRESS=0xYourLedgerEvmAddress
-# LEDGER_DERIVATION_PATH=m/44'/60'/0'/0/0
-# EVM_LEDGER_BACKEND=core
-# EVM_LEDGER_APP=avalanche
-# EVM_LEDGER_TX_TYPE=eip1559
-# LEDGER_DERIVATION_PATH_TYPE=bip44
-# LEDGER_ACCOUNT_INDEX=0
-# LEDGER_ADDRESS_INDEX=0
-# CAST_BINARY=cast
-
 # Optional, read-only GitHub API token for a higher rate limit
 GITHUB_TOKEN=
 
@@ -164,32 +151,14 @@ STEP8_CAST_BINARY=
 
 `.env` is already ignored by Git. Do not put the key in `README.md`, the script, terminal history, screenshots, or a deployment record. Use a dedicated funded deployment key rather than a high-value wallet key.
 
-## Signer mode
+## Private-key signing
 
-Private-key mode is the default:
+Private-key mode is the only supported signing mode:
 
 ```dotenv
-SIGNER_MODE=private-key
 PRIVATE_KEY_FILE=/absolute/path/to/private-key.txt
 # Or PRIVATE_KEY=0x...
 ```
-
-Ledger mode uses the same preflight checks but signs EVM transactions directly through the Ledger SDK path used by Ava Labs Core:
-
-```dotenv
-SIGNER_MODE=ledger
-LEDGER_EVM_ADDRESS=0xYourLedgerEvmAddress
-EVM_LEDGER_BACKEND=core
-EVM_LEDGER_APP=avalanche
-EVM_LEDGER_TX_TYPE=eip1559
-LEDGER_DERIVATION_PATH_TYPE=bip44
-LEDGER_ACCOUNT_INDEX=0
-LEDGER_ADDRESS_INDEX=0
-# Optional if you do not use the default EVM account path:
-LEDGER_DERIVATION_PATH=m/44'/60'/0'/0/0
-```
-
-In Ledger mode, steps 5, 6, 7, and 8 still read the same UI-resolved artifacts and construct the same calldata/access lists. Set `EVM_LEDGER_BACKEND=cast` or `STEP8_SUBMISSION_BACKEND=cast` only when you intentionally want the older Foundry fallback.
 
 ## Preflight without transactions
 
@@ -298,7 +267,7 @@ See [STEP_7.md](./STEP_7.md) for the focused operating and Step 8 handoff guide.
 
 ## Check and execute Step 8
 
-Step 8 normally needs only `STEP8_AVALANCHE_NETWORK=fuji` or `mainnet`. It reads the Subnet ID and proxy from `deployments/step-7-chain-<CHAIN_ID>.json`, then resolves the conversion transaction and L1 blockchain ID through Glacier. Private-key execute mode defaults to Builder Hub's known-good March 3–12, 2026 direct Viem `walletClient.writeContract` path; Ledger execute mode defaults to `STEP8_SUBMISSION_BACKEND=ledger-direct`, which signs the same payload through the Core-style Ledger SDK backend. Its gas limit defaults to `STEP8_GAS_LIMIT=2000000`; leave this default in place. `STEP8_SUBMISSION_BACKEND=cast` enables the generated Foundry path only as an explicit fallback.
+Step 8 normally needs only `STEP8_AVALANCHE_NETWORK=fuji` or `mainnet`. It reads the Subnet ID and proxy from `deployments/step-7-chain-<CHAIN_ID>.json`, then resolves the conversion transaction and L1 blockchain ID through Glacier. Private-key execute mode defaults to Builder Hub's known-good March 3–12, 2026 direct Viem `walletClient.writeContract` path. Its gas limit defaults to `STEP8_GAS_LIMIT=2000000`; leave this default in place. `STEP8_SUBMISSION_BACKEND=cast` enables the generated Foundry path only as an explicit fallback.
 
 Run the full non-transaction check:
 

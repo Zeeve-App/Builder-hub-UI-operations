@@ -40,37 +40,18 @@ VALIDATOR_WEIGHT=
 VALIDATOR_BALANCE_AVAX=
 ```
 
-## Signer mode
+## Private-key signing
 
-Private-key mode remains the default and keeps the previous behavior:
+This script now supports private-key signing only:
 
 ```dotenv
-SIGNER_MODE=private-key
 PRIVATE_KEY_FILE=/absolute/path/to/private-key.txt
+# Or PRIVATE_KEY=0x...
 # Optional if P-Chain should use a different key:
 # P_CHAIN_PRIVATE_KEY_FILE=/absolute/path/to/p-chain-private-key.txt
-# Or PRIVATE_KEY=0x...
 ```
 
-Ledger mode is selected from `.env`:
-
-```dotenv
-SIGNER_MODE=ledger
-LEDGER_EVM_ADDRESS=0xYourLedgerEvmAddress
-LEDGER_P_CHAIN_ADDRESS=P-fuji1...
-EVM_LEDGER_BACKEND=core
-EVM_LEDGER_APP=avalanche
-EVM_LEDGER_TX_TYPE=eip1559
-LEDGER_DERIVATION_PATH_TYPE=bip44
-LEDGER_ACCOUNT_INDEX=0
-LEDGER_ADDRESS_INDEX=0
-# Optional if you do not use the default EVM account path:
-LEDGER_DERIVATION_PATH=m/44'/60'/0'/0/0
-```
-
-EVM phases (`initiate` and `complete`) are signed through the Core-style direct Ledger SDK backend and broadcast as raw transactions. Set `EVM_LEDGER_BACKEND=cast` only to force the older Foundry fallback. The P-Chain phase cannot be Ledger-signed by the current JS SDK path, so when `P_CHAIN_SIGNER_MODE=ledger` the script writes an Avalanche CLI Ledger command into `records/`, stops safely, and tells you how to resume with `npm run execute:complete -- --pchain-tx <P_CHAIN_TX_ID>`.
-
-If `REMAINING_BALANCE_OWNER_ADDRESSES` and `DISABLE_OWNER_ADDRESSES` are empty, the script uses the active P-Chain signer address for both owner structs: derived from `PRIVATE_KEY` in private-key mode, or `LEDGER_P_CHAIN_ADDRESS` in Ledger mode.
+If `REMAINING_BALANCE_OWNER_ADDRESSES` and `DISABLE_OWNER_ADDRESSES` are empty, the script derives the active P-Chain signer address from the configured private key and uses it for both owner structs.
 
 ## Shared resources
 

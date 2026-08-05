@@ -26,11 +26,6 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import { resolveAndPersistLatestProductionUi } from "../lib/builder-hub-ui.mjs";
-import {
-  castSend,
-  requireLedgerEvmAddress,
-  signerModeFromEnv,
-} from "../lib/signer-mode.mjs";
 import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-key-loader.mjs";
 
 const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -65,10 +60,8 @@ Existing required values:
   L1_RPC_URL, L1_CHAIN_ID
 
 Signer values:
-  SIGNER_MODE=private-key (default) uses PRIVATE_KEY.
   PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY to read the key from a local file.
-  SIGNER_MODE=ledger uses LEDGER_EVM_ADDRESS and submits the EVM initialization through the Core-style direct Ledger SDK backend.
-  Set EVM_LEDGER_BACKEND=cast only to force the older Foundry cast fallback.
+  PRIVATE_KEY can also be set directly in .env.
 
 Optional Step 7 values (current Builder UI defaults shown):
   STEP7_ADMIN_ADDRESS               local signer address
@@ -176,20 +169,11 @@ function loadBaseConfig() {
   }
 
   const chainId = positiveInteger("L1_CHAIN_ID", requiredEnv("L1_CHAIN_ID"));
-  const signerMode = signerModeFromEnv();
-  let privateKey = "";
-  let signerAddress = "";
-  if (signerMode === "ledger") {
-    signerAddress = requireLedgerEvmAddress();
-  } else {
-    privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
-  }
+  const privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
 
   return {
     rpcUrl,
     chainId,
-    signerMode,
-    signerAddress,
     privateKey,
     chainName: process.env.L1_CHAIN_NAME?.trim() || `Avalanche L1 ${chainId}`,
     nativeSymbol: process.env.NATIVE_TOKEN_SYMBOL?.trim() || "L1TOKEN",
@@ -277,10 +261,7 @@ export function resolveStep6Proxy(chainId, explicitAddress, projectRoot = PROJEC
 }
 
 function makeClients(config) {
-  const account =
-    config.signerMode === "ledger"
-      ? { address: config.signerAddress, type: "ledger" }
-      : privateKeyToAccount(config.privateKey);
+  const account = privateKeyToAccount(config.privateKey);
   const chain = defineChain({
     id: config.chainId,
     name: config.chainName,
@@ -296,7 +277,7 @@ function makeClients(config) {
     account,
     chain,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: config.signerMode === "ledger" ? null : createWalletClient({ account, chain, transport }),
+    walletClient: createWalletClient({ account, chain, transport }),
   };
 }
 
@@ -545,7 +526,7 @@ function printPreflight(config, account, chainBlock, preflight) {
   console.log("Step 7 preflight passed");
   console.log(`  Chain: ${config.chainName} (${config.chainId})`);
   console.log(`  Latest block: ${chainBlock}`);
-  console.log(`  Signer (${config.signerMode}): ${account.address}`);
+  console.log(`  Signer (private-key): ${account.address}`);
   console.log(`  Manager proxy: ${preflight.proxyAddress} (${config.proxyResolution.source})`);
   console.log(`  Current implementation: ${preflight.implementationAddress}`);
   console.log(`  Subnet ID (CB58): ${config.subnetId}`);
@@ -615,7 +596,7 @@ async function executeInitialization(config, clients, preflight, uiSnapshot) {
       rpcHost: new URL(config.rpcUrl).host,
     },
     signer: account.address,
-    signerMode: config.signerMode,
+    signerMode: "private-key",
     artifactSource: { builderHubUi: uiSnapshot.provenance },
     inputResolution: { proxy: config.proxyResolution },
     contracts: {
@@ -660,64 +641,43 @@ async function executeInitialization(config, clients, preflight, uiSnapshot) {
     await saveRecord(record);
     let txHash;
     console.log("\nCalling initializeValidatorManager through the Step 6 proxy...");
-    if (config.signerMode === "ledger") {
-      txHash = (
-        await castSend({
-          rpcUrl: config.rpcUrl,
-          chainId: config.chainId,
-          from: account.address,
-          to: preflight.proxyAddress,
-          calldata: preflight.sdkCalldata,
-          gasLimit: ((preflight.gasEstimate * 120n) / 100n).toString(),
-        })
-      ).hash;
-      record.initialization = {
-        transactionBroadcast: true,
-        transactionHash: txHash,
-        status: "broadcast",
-        submissionBackend: "foundry-cast-ledger",
-      };
-      await saveRecord(record);
-      console.log(`  Transaction: ${txHash}`);
-    } else {
-      let broadcastHash;
-      const sdkWalletClient = {
-        account: walletClient.account,
-        chain: walletClient.chain,
-        writeContract: async (parameters) => {
-          if (
-            parameters.address.toLowerCase() !== preflight.proxyAddress.toLowerCase() ||
-            parameters.functionName !== "initialize"
-          ) {
-            throw new Error("Interchain SDK produced an unexpected Step 7 contract call.");
-          }
-          broadcastHash = await walletClient.writeContract(parameters);
-          record.initialization = {
-            transactionBroadcast: true,
-            transactionHash: broadcastHash,
-            status: "broadcast",
-          };
-          await saveRecord(record);
-          console.log(`  Transaction: ${broadcastHash}`);
-          return broadcastHash;
-        },
-      };
-      const sdkPublicClient = {
-        waitForTransactionReceipt: ({ hash }) =>
-          publicClient.waitForTransactionReceipt({
-            hash,
-            confirmations: config.confirmations,
-            timeout: config.receiptTimeoutMs,
-          }),
-      };
-      const sdkResult = await initializeValidatorManager(sdkWalletClient, sdkPublicClient, {
-        address: preflight.proxyAddress,
-        settings: preflight.settings,
-      });
-      txHash = sdkResult.txHash;
-      if (broadcastHash && txHash.toLowerCase() !== broadcastHash.toLowerCase()) {
-        throw new Error(`SDK returned ${txHash}, but the wallet broadcast ${broadcastHash}.`);
-      }
+    let broadcastHash;
+    const sdkWalletClient = {
+      account: walletClient.account,
+      chain: walletClient.chain,
+      writeContract: async (parameters) => {
+        if (
+          parameters.address.toLowerCase() !== preflight.proxyAddress.toLowerCase() ||
+          parameters.functionName !== "initialize"
+        ) {
+          throw new Error("Interchain SDK produced an unexpected Step 7 contract call.");
+        }
+        broadcastHash = await walletClient.writeContract(parameters);
+        record.initialization = {
+          transactionBroadcast: true,
+          transactionHash: broadcastHash,
+          status: "broadcast",
+        };
+        await saveRecord(record);
+        console.log(`  Transaction: ${broadcastHash}`);
+        return broadcastHash;
+      },
+    };
+    const sdkPublicClient = {
+      waitForTransactionReceipt: ({ hash }) =>
+        publicClient.waitForTransactionReceipt({
+          hash,
+          confirmations: config.confirmations,
+          timeout: config.receiptTimeoutMs,
+        }),
+    };
+    const sdkResult = await initializeValidatorManager(sdkWalletClient, sdkPublicClient, {
+      address: preflight.proxyAddress,
+      settings: preflight.settings,
+    });
+    txHash = sdkResult.txHash;
+    if (broadcastHash && txHash.toLowerCase() !== broadcastHash.toLowerCase()) {
+      throw new Error(`SDK returned ${txHash}, but the wallet broadcast ${broadcastHash}.`);
     }
     const receipt = await publicClient.getTransactionReceipt({ hash: txHash });
     if (receipt.status !== "success") {
