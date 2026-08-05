@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 5,
+  "resolvedAt": "2026-08-04T11:06:02.432Z",
+  "repository": "ava-labs/builders-hub",
+  "selection": {
+    "strategy": "latest-successful-github-production-deployment",
+    "environment": "Production",
+    "deploymentId": 5731468202,
+    "deploymentCreatedAt": "2026-08-03T18:25:14Z",
+    "deploymentStatus": "success",
+    "deploymentStatusCreatedAt": "2026-08-03T18:25:14Z",
+    "environmentUrl": "https://builder-lw2ri4wd9-ava-labs.vercel.app",
+    "commit": "1f641c9973f2497a64cc9e099b5eeec56a18d697",
+    "freshnessVerified": true
+  },
+  "validatorMessages": {
+    "path": "contracts/icm-contracts/compiled/ValidatorMessages.json",
+    "fileSha256": "a6f1ff78eb0c08bc05364607d8f4151beb50bc09fc06cd3b7269fe0449f948f7",
+    "creationBytecodeKeccak256": "0x5357aa0a3dbcb141a95ecc4e98356d64243eb587c31e9a74c21fcd6a2d37f421",
+    "runtimeTemplateKeccak256": "0x57925394d7c16980f179d003e90261765de66944d1711f077a8c5ead87e45d06",
+    "creationBytecodeBytes": 8582,
+    "runtimeTemplateBytes": 8530,
+    "compilerVersion": "0.8.25+commit.b61c2a91",
+    "metadataBytecodeHash": "none"
+  },
+  "validatorManager": {
+    "path": "contracts/icm-contracts/compiled/ValidatorManager.json",
+    "fileSha256": "baede60d3c5a21274ac383138b3cc835564ad0cd84f362ed8c0acf8787e3e7af",
+    "compilerVersion": "0.8.25+commit.b61c2a91"
+  },
+  "proxyAdmin": {
+    "path": "contracts/openzeppelin-4.9/compiled/ProxyAdmin.json",
+    "fileSha256": "cea435a85b74b025ddf7c0704d8c4d90414fd37fe93f9d81d49319a9ddb2fdde",
+    "compilerVersion": "0.8.28+commit.7893614a"
+  },
+  "uiFlow": {
+    "componentPath": "components/toolbox/console/permissioned-l1s/validator-manager-setup/DeployValidatorManager.tsx",
+    "componentSha256": "1ee1aa9192203bac0603ce0ec7d172c70b3b91d6ce4b190064232ed727c17152",
+    "proxySetupComponentPath": "components/toolbox/console/permissioned-l1s/validator-manager-setup/ProxySetup.tsx",
+    "proxySetupComponentSha256": "c19eeecb6a609ae4aa0f10c67d05e0a9f4cccf9325877047f66d4e913bc0fdd3",
+    "genesisProxyAddress": "0xfacade0000000000000000000000000000000000",
+    "eip1967AdminSlot": "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103",
+    "initializeComponentPath": "components/toolbox/console/permissioned-l1s/validator-manager-setup/Initialize.tsx",
+    "initializeComponentSha256": "cd41a1fc91f5b308350e5903596bc27d258e38b241e961f3d51b8df73779fcf9",
+    "initializeDefaults": {
+      "admin": "connected-signer",
+      "churnPeriodSeconds": 0,
+      "maximumChurnPercentage": 20
+    },
+    "initializeValidatorSetComponentPath": "components/toolbox/console/permissioned-l1s/validator-manager-setup/InitValidatorSet.tsx",
+    "initializeValidatorSetComponentSha256": "fa8b33fee8866396b7c5bd37f3dc9b90d57e4460d8ce43a96c107b1d4f7d99f9",
+    "chainkitHookPath": "components/toolbox/stores/useAvalancheSDKChainkit.ts",
+    "chainkitHookSha256": "1b35cd3b522060317a7a08a0402e8bafd970c43a03a3d0bbd764e4c77f8cd896",
+    "initializeValidatorSetDefaults": {
+      "messageIndex": 0,
+      "quorumPercentage": 67,
+      "aggregationTransport": "hosted-chainkit-data-api",
+      "privateKeyGasLimit": 2000000
+    }
+  },
+  "versions": {
+    "path": "scripts/versions.json",
+    "fileSha256": "c92ebd8e5d86a70d76ac5903d33e748e92607dde7bcc19e35aa896537fe29af1",
+    "icmServicesCommit": "4d5ab0b6dbc653770cfe9709878c9406eb28b71c"
+  },
+  "sdk": {
+    "package": "@avalanche-sdk/interchain",
+    "dependencyRange": "^0.2.0-alpha.3",
+    "resolvedVersion": "0.2.0-alpha.3",
+    "lockfilePath": "yarn.lock",
+    "lockfileSha256": "914a516ced22a5ec40a2c247be5768e2ba84795aded81000557f4625eeb4a039"
+  },
+  "clientSdk": {
+    "package": "@avalanche-sdk/client",
+    "dependencyRange": "^0.0.4-alpha.14",
+    "resolvedVersion": "0.0.4-alpha.17",
+    "lockfilePath": "yarn.lock",
+    "lockfileSha256": "914a516ced22a5ec40a2c247be5768e2ba84795aded81000557f4625eeb4a039"
+  }
+}

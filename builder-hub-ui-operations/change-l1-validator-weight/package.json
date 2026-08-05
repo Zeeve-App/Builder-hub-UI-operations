@@ -1,0 +1,30 @@
+{
+  "name": "builder-hub-ui-change-l1-validator-weight",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "validate": "node --check lib/signature-aggregator.mjs && node --check lib/operation-common.mjs && node --check scripts/change-l1-validator-weight.mjs && node scripts/change-l1-validator-weight.mjs --help",
+    "check:initiate": "node scripts/change-l1-validator-weight.mjs --phase initiate --check",
+    "execute:initiate": "node scripts/change-l1-validator-weight.mjs --phase initiate --execute",
+    "check:pchain": "node scripts/change-l1-validator-weight.mjs --phase pchain --check",
+    "execute:pchain": "node scripts/change-l1-validator-weight.mjs --phase pchain --execute",
+    "check:complete": "node scripts/change-l1-validator-weight.mjs --phase complete --check",
+    "execute:complete": "node scripts/change-l1-validator-weight.mjs --phase complete --execute",
+    "execute:all": "node scripts/change-l1-validator-weight.mjs --phase all --execute",
+    "derive:addresses": "node ../shared-resources/scripts/derive-private-key-addresses.mjs"
+  },
+  "dependencies": {
+    "@avalabs/avalanchejs": "5.1.0-alpha.1",
+    "@avalabs/hw-app-avalanche": "1.1.1",
+    "@avalanche-sdk/client": "0.0.4-alpha.17",
+    "@avalanche-sdk/interchain": "0.2.0-alpha.3",
+    "@ledgerhq/hw-app-eth": "6.45.18",
+    "@ledgerhq/hw-transport-node-hid": "6.33.5",
+    "dotenv": "17.2.3",
+    "viem": "2.55.4"
+  }
+}

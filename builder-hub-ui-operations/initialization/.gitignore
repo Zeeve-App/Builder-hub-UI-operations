@@ -1,0 +1,6 @@
+node_modules/
+.env
+deployments/*.json
+!deployments/.gitkeep
+npm-debug.log*
+.cache/
