@@ -39,6 +39,9 @@ import {
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = dirname(SCRIPT_PATH);
 const OPERATION_ROOT = resolve(SCRIPT_DIR, "..");
+const FINAL_COMPLETION_INITIAL_DELAY_MS = 60_000;
+const FINAL_COMPLETION_RETRY_DELAY_MS = 120_000;
+const FINAL_COMPLETION_MAX_ATTEMPTS = 3;
 
 function help() {
   console.log(`
@@ -78,6 +81,53 @@ function modeFromArgs(args) {
   if (args.help || args.h) return "help";
   if (args.execute && args.check) throw new Error("Use only one of --execute or --check.");
   return args.execute ? "execute" : "check";
+}
+
+function sleep(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+function formatDelay(ms) {
+  const seconds = Math.round(ms / 1000);
+  if (seconds % 60 === 0) {
+    const minutes = seconds / 60;
+    return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  }
+  return `${seconds} second${seconds === 1 ? "" : "s"}`;
+}
+
+async function phaseCompleteAfterPChainWithRetries({ env, args, pChainTxId }) {
+  console.log(
+    `P-Chain transaction submitted successfully. Waiting ${formatDelay(FINAL_COMPLETION_INITIAL_DELAY_MS)} before final L1 completion...`,
+  );
+  await sleep(FINAL_COMPLETION_INITIAL_DELAY_MS);
+
+  let lastError;
+  for (let attempt = 1; attempt <= FINAL_COMPLETION_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      console.log(`Starting final L1 completion attempt ${attempt}/${FINAL_COMPLETION_MAX_ATTEMPTS}...`);
+      return await phaseComplete({
+        env,
+        args,
+        execute: true,
+        pChainTxIdFromPrevious: pChainTxId,
+      });
+    } catch (error) {
+      lastError = error;
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`Final L1 completion attempt ${attempt}/${FINAL_COMPLETION_MAX_ATTEMPTS} failed: ${message}`);
+
+      if (attempt < FINAL_COMPLETION_MAX_ATTEMPTS) {
+        console.log(
+          `Waiting ${formatDelay(FINAL_COMPLETION_RETRY_DELAY_MS)} before retrying final L1 completion...`,
+        );
+        await sleep(FINAL_COMPLETION_RETRY_DELAY_MS);
+      }
+    }
+  }
+
+  const lastMessage = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new Error(`Third/final L1 completion step failed after ${FINAL_COMPLETION_MAX_ATTEMPTS} attempts. Last error: ${lastMessage}`);
 }
 
 function validationIdInput(env) {
@@ -338,7 +388,7 @@ async function main() {
     if (!execute) throw new Error("--phase all requires --execute because it submits multiple irreversible transactions.");
     const init = await phaseInitiate({ env, execute: true });
     const pchain = await phasePChain({ env, args, execute: true, evmTxHashFromPrevious: init.txHash });
-    await phaseComplete({ env, args, execute: true, pChainTxIdFromPrevious: pchain.pChainTxId });
+    await phaseCompleteAfterPChainWithRetries({ env, args, pChainTxId: pchain.pChainTxId });
   }
 }
 
