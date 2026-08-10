@@ -1,16 +1,16 @@
 {
   "schemaVersion": 5,
-  "resolvedAt": "2026-08-05T11:26:14.273Z",
+  "resolvedAt": "2026-08-10T06:04:23.021Z",
   "repository": "ava-labs/builders-hub",
   "selection": {
     "strategy": "latest-successful-github-production-deployment",
     "environment": "Production",
-    "deploymentId": 5751346309,
-    "deploymentCreatedAt": "2026-08-04T20:49:42Z",
+    "deploymentId": 5799473430,
+    "deploymentCreatedAt": "2026-08-07T17:57:29Z",
     "deploymentStatus": "success",
-    "deploymentStatusCreatedAt": "2026-08-04T20:49:42Z",
-    "environmentUrl": "https://builder-pplqtgupk-ava-labs.vercel.app",
-    "commit": "fa04a31d9979be9938acfcd4d6e95c71880a1de9",
+    "deploymentStatusCreatedAt": "2026-08-07T17:57:29Z",
+    "environmentUrl": "https://builder-j0s3mvaeo-ava-labs.vercel.app",
+    "commit": "215fb39699cfef9a2ec8d476bdf1dc6736955849",
     "freshnessVerified": true
   },
   "validatorMessages": {
@@ -35,7 +35,7 @@
   },
   "uiFlow": {
     "componentPath": "components/toolbox/console/permissioned-l1s/validator-manager-setup/DeployValidatorManager.tsx",
-    "componentSha256": "1ee1aa9192203bac0603ce0ec7d172c70b3b91d6ce4b190064232ed727c17152",
+    "componentSha256": "b94f317f8558e663b3dc52e8c6b4412dd1aef2bb4c5ba79d975ab6acf6b07580",
     "proxySetupComponentPath": "components/toolbox/console/permissioned-l1s/validator-manager-setup/ProxySetup.tsx",
     "proxySetupComponentSha256": "c19eeecb6a609ae4aa0f10c67d05e0a9f4cccf9325877047f66d4e913bc0fdd3",
     "genesisProxyAddress": "0xfacade0000000000000000000000000000000000",
@@ -48,9 +48,9 @@
       "maximumChurnPercentage": 20
     },
     "initializeValidatorSetComponentPath": "components/toolbox/console/permissioned-l1s/validator-manager-setup/InitValidatorSet.tsx",
-    "initializeValidatorSetComponentSha256": "fa8b33fee8866396b7c5bd37f3dc9b90d57e4460d8ce43a96c107b1d4f7d99f9",
+    "initializeValidatorSetComponentSha256": "a4fb7e72e1f4de2effc83faca7f1f13c4b18822e33c624589e5c200377a71b8a",
     "chainkitHookPath": "components/toolbox/stores/useAvalancheSDKChainkit.ts",
-    "chainkitHookSha256": "1b35cd3b522060317a7a08a0402e8bafd970c43a03a3d0bbd764e4c77f8cd896",
+    "chainkitHookSha256": "2eec8855fd2c3d9a46d73a429fabe429ee9bc2f18c06affe367ae1e993e81641",
     "initializeValidatorSetDefaults": {
       "messageIndex": 0,
       "quorumPercentage": 67,

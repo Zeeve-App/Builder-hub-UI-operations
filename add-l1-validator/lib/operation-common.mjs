@@ -775,18 +775,25 @@ export async function discoverAggregatorPeers(env, signingSubnetId) {
     discovered.set(nodeID, { id: nodeID, ip });
   };
 
-  const [nodeIDResult, nodeIPResult, peersResult] = await Promise.allSettled([
-    jsonRpc(infoUrl, "info.getNodeID", {}, timeoutMs),
-    jsonRpc(infoUrl, "info.getNodeIP", {}, timeoutMs),
-    jsonRpc(infoUrl, "info.peers", {}, timeoutMs),
-  ]);
+  const discoveryAttempts = 3;
+  for (let attempt = 0; attempt < discoveryAttempts && discovered.size < validatorNodeIDs.size; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 750));
+    }
 
-  if (nodeIDResult.status === "fulfilled" && nodeIPResult.status === "fulfilled") {
-    addPeer(nodeIDResult.value?.nodeID, nodeIPResult.value?.ip);
-  }
-  if (peersResult.status === "fulfilled") {
-    for (const peer of peersResult.value?.peers || []) {
-      addPeer(peerNodeID(peer), peerPublicIP(peer));
+    const [nodeIDResult, nodeIPResult, peersResult] = await Promise.allSettled([
+      jsonRpc(infoUrl, "info.getNodeID", {}, timeoutMs),
+      jsonRpc(infoUrl, "info.getNodeIP", {}, timeoutMs),
+      jsonRpc(infoUrl, "info.peers", {}, timeoutMs),
+    ]);
+
+    if (nodeIDResult.status === "fulfilled" && nodeIPResult.status === "fulfilled") {
+      addPeer(nodeIDResult.value?.nodeID, nodeIPResult.value?.ip);
+    }
+    if (peersResult.status === "fulfilled") {
+      for (const peer of peersResult.value?.peers || []) {
+        addPeer(peerNodeID(peer), peerPublicIP(peer));
+      }
     }
   }
 
