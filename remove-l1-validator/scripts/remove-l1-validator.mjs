@@ -130,6 +130,40 @@ async function phaseCompleteAfterPChainWithRetries({ env, args, pChainTxId }) {
   throw new Error(`Third/final L1 completion step failed after ${FINAL_COMPLETION_MAX_ATTEMPTS} attempts. Last error: ${lastMessage}`);
 }
 
+async function phasePChainAfterInitiateWithRetries({ env, args, evmTxHash }) {
+  console.log(
+    `L1 initiation transaction submitted successfully. Waiting ${formatDelay(FINAL_COMPLETION_INITIAL_DELAY_MS)} before P-Chain submission...`,
+  );
+  await sleep(FINAL_COMPLETION_INITIAL_DELAY_MS);
+
+  let lastError;
+  for (let attempt = 1; attempt <= FINAL_COMPLETION_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      console.log(`Starting P-Chain submission attempt ${attempt}/${FINAL_COMPLETION_MAX_ATTEMPTS}...`);
+      return await phasePChain({
+        env,
+        args,
+        execute: true,
+        evmTxHashFromPrevious: evmTxHash,
+      });
+    } catch (error) {
+      lastError = error;
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`P-Chain submission attempt ${attempt}/${FINAL_COMPLETION_MAX_ATTEMPTS} failed: ${message}`);
+
+      if (attempt < FINAL_COMPLETION_MAX_ATTEMPTS) {
+        console.log(
+          `Waiting ${formatDelay(FINAL_COMPLETION_RETRY_DELAY_MS)} before retrying P-Chain submission...`,
+        );
+        await sleep(FINAL_COMPLETION_RETRY_DELAY_MS);
+      }
+    }
+  }
+
+  const lastMessage = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new Error(`Second/P-Chain step failed after ${FINAL_COMPLETION_MAX_ATTEMPTS} attempts. Last error: ${lastMessage}`);
+}
+
 function validationIdInput(env) {
   return requiredHex(requiredEnv(env, "VALIDATION_ID", "validation ID"), "VALIDATION_ID", { bytes: 32 });
 }
@@ -387,7 +421,7 @@ async function main() {
   if (phase === "all") {
     if (!execute) throw new Error("--phase all requires --execute because it submits multiple irreversible transactions.");
     const init = await phaseInitiate({ env, execute: true });
-    const pchain = await phasePChain({ env, args, execute: true, evmTxHashFromPrevious: init.txHash });
+    const pchain = await phasePChainAfterInitiateWithRetries({ env, args, evmTxHash: init.txHash });
     await phaseCompleteAfterPChainWithRetries({ env, args, pChainTxId: pchain.pChainTxId });
   }
 }
