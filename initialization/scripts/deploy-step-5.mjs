@@ -12,8 +12,10 @@ import {
   defineChain,
   encodeDeployData,
   formatEther,
+  getAddress,
   getContractAddress,
   http,
+  isAddress,
   isHex,
   keccak256,
 } from "viem";
@@ -31,6 +33,7 @@ import {
   resolveAndPersistLatestProductionUi,
 } from "../lib/builder-hub-ui.mjs";
 import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-key-loader.mjs";
+import { sendCoreEvmTransaction } from "../../shared-resources/lib/core-wallet-bridge.mjs";
 
 const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -85,8 +88,11 @@ Direct invocation:
   node scripts/deploy-step-5.mjs --check
   node scripts/deploy-step-5.mjs --execute
 
-Use PRIVATE_KEY_FILE instead of PRIVATE_KEY to read the signer key from a local file.
-PRIVATE_KEY can also be set directly in .env.
+Signer values:
+  SIGNER_MODE=private-key (default) or core-wallet.
+  For Core Wallet mode set CORE_WALLET_ADDRESS and approve each deployment in the local browser UI.
+  PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY to read the signer key from a local file.
+  PRIVATE_KEY can also be set directly in .env.
 The production UI commit and artifacts are resolved from GitHub on every check/deploy run.
 `);
 }
@@ -95,6 +101,14 @@ function requiredEnv(name) {
   const value = process.env[name]?.trim();
   if (!value) {
     throw new Error(`Missing ${name}. Set it in ${join(PROJECT_ROOT, ".env")}.`);
+  }
+  return value;
+}
+
+function signerMode() {
+  const value = (process.env.EVM_SIGNER_MODE || process.env.SIGNER_MODE || "private-key").trim().toLowerCase();
+  if (!["private-key", "core-wallet"].includes(value)) {
+    throw new Error("SIGNER_MODE must be private-key or core-wallet.");
   }
   return value;
 }
@@ -124,12 +138,19 @@ function loadConfig() {
   }
 
   const chainId = positiveInteger("L1_CHAIN_ID", requiredEnv("L1_CHAIN_ID"));
-  const privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
+  const mode = signerMode();
+  const privateKey = mode === "private-key" ? loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT }) : null;
+  const coreWalletAddress = process.env.CORE_WALLET_ADDRESS?.trim() || "";
+  if (mode === "core-wallet" && !isAddress(coreWalletAddress)) {
+    throw new Error("SIGNER_MODE=core-wallet requires CORE_WALLET_ADDRESS in .env.");
+  }
 
   return {
     rpcUrl,
     chainId,
     privateKey,
+    signerMode: mode,
+    coreWalletAddress: mode === "core-wallet" ? getAddress(coreWalletAddress) : null,
     chainName: process.env.L1_CHAIN_NAME?.trim() || `Avalanche L1 ${chainId}`,
     nativeSymbol: process.env.NATIVE_TOKEN_SYMBOL?.trim() || "L1TOKEN",
     confirmations: positiveInteger("CONFIRMATIONS", process.env.CONFIRMATIONS, "1"),
@@ -142,7 +163,7 @@ function loadConfig() {
 }
 
 function makeClients(config) {
-  const account = privateKeyToAccount(config.privateKey);
+  const account = config.signerMode === "core-wallet" ? { address: config.coreWalletAddress } : privateKeyToAccount(config.privateKey);
   const chain = defineChain({
     id: config.chainId,
     name: config.chainName,
@@ -161,7 +182,7 @@ function makeClients(config) {
     account,
     chain,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: createWalletClient({ account, chain, transport }),
+    walletClient: config.signerMode === "private-key" ? createWalletClient({ account, chain, transport }) : null,
   };
 }
 
@@ -251,7 +272,7 @@ function printPreflight(config, account, blockNumber, preflight) {
   console.log("Step 5 preflight passed");
   console.log(`  Chain: ${config.chainName} (${config.chainId})`);
   console.log(`  Latest block: ${blockNumber}`);
-  console.log(`  Signer (private-key): ${account.address}`);
+  console.log(`  Signer (${config.signerMode}): ${account.address}`);
   console.log(`  Balance: ${formatEther(preflight.balance)} ${config.nativeSymbol}`);
   console.log(`  Pending nonce: ${preflight.nonce}`);
   console.log(`  ValidatorMessages gas estimate: ${preflight.libraryGas}`);
@@ -338,7 +359,7 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
       rpcHost: new URL(config.rpcUrl).host,
     },
     deployer: account.address,
-    signerMode: "private-key",
+    signerMode: config.signerMode,
     artifactSource: {
       builderHubUi: uiSnapshot.provenance,
       validatorManager: {
@@ -360,12 +381,26 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
 
   try {
     console.log("\n[1/2] Deploying ValidatorMessages library...");
-    const libraryTxHash = await walletClient.deployContract({
-      abi: validatorMessagesAbi,
-      bytecode: validatorMessagesBytecode,
-      account,
-      chain,
-    });
+    const libraryTxHash =
+      config.signerMode === "core-wallet"
+        ? (await sendCoreEvmTransaction({
+            env: process.env,
+            chain,
+            rpcUrl: config.rpcUrl,
+            chainId: config.chainId,
+            label: "Step 5 ValidatorMessages deployment",
+            tx: {
+              from: account.address,
+              data: encodeDeployData({ abi: validatorMessagesAbi, bytecode: validatorMessagesBytecode }),
+              gas: preflight.libraryGas,
+            },
+          })).hash
+        : await walletClient.deployContract({
+            abi: validatorMessagesAbi,
+            bytecode: validatorMessagesBytecode,
+            account,
+            chain,
+          });
     console.log(`  Transaction: ${libraryTxHash}`);
     const libraryReceipt = await publicClient.waitForTransactionReceipt({
       hash: libraryTxHash,
@@ -401,8 +436,8 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
         }),
     };
     const sdkWalletClient = {
-      account: walletClient.account,
-      chain: walletClient.chain,
+      account,
+      chain,
       deployContract: async (parameters) => {
         const deploymentData = encodeDeployData({
           abi: parameters.abi,
@@ -410,7 +445,21 @@ async function executeDeployment(config, clients, preflight, uiSnapshot) {
           args: parameters.args,
         });
         managerDeploymentDataHash = keccak256(deploymentData);
-        const transactionHash = await walletClient.deployContract(parameters);
+        const transactionHash =
+          config.signerMode === "core-wallet"
+            ? (await sendCoreEvmTransaction({
+                env: process.env,
+                chain,
+                rpcUrl: config.rpcUrl,
+                chainId: config.chainId,
+                label: "Step 5 ValidatorManager deployment",
+                tx: {
+                  from: account.address,
+                  data: deploymentData,
+                  gas: preflight.managerGas,
+                },
+              })).hash
+            : await walletClient.deployContract(parameters);
         record.contracts.validatorManager = {
           transactionHash,
           linkedValidatorMessagesAddress: libraryAddress,

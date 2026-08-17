@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { utils as avalancheJsUtils } from "@avalabs/avalanchejs";
 import { createAvalancheWalletClient } from "@avalanche-sdk/client";
-import { privateKeyToAvalancheAccount } from "@avalanche-sdk/client/accounts";
+import { privateKeyToAvalancheAccount, publicKeyToXPAddress } from "@avalanche-sdk/client/accounts";
 import { signXPTransaction } from "@avalanche-sdk/client/methods/wallet";
 import { avaxToNanoAvax, hexToCB58 } from "@avalanche-sdk/client/utils";
 import {
@@ -47,6 +47,14 @@ import {
   resolveSignatureAggregatorReleaseTag,
   startLocalSignatureAggregator,
 } from "./signature-aggregator.mjs";
+import {
+  corePChainSigningIndices,
+  getCoreAccountPubKey,
+  getCorePChainAddresses,
+  requestCoreWallet,
+  resolveCorePChainAddress,
+  sendCoreEvmTransaction,
+} from "../../shared-resources/lib/core-wallet-bridge.mjs";
 import {
   loadPChainPrivateKeyFromEnvOrFile,
   loadPrivateKeyFromEnvOrFile,
@@ -180,12 +188,16 @@ export function enumEnv(env, names, defaultValue, allowedValues, description) {
   return value;
 }
 
-export function evmSignerMode(_env) {
-  return "private-key";
+function signerModeFromEnv(env, names = ["SIGNER_MODE"], defaultValue = "private-key") {
+  return enumEnv(env, names, defaultValue, ["private-key", "core-wallet"], "signer mode");
 }
 
-export function pChainSignerMode(_env) {
-  return "private-key";
+export function evmSignerMode(env) {
+  return signerModeFromEnv(env, ["EVM_SIGNER_MODE", "SIGNER_MODE"], "private-key");
+}
+
+export function pChainSignerMode(env) {
+  return signerModeFromEnv(env, ["P_CHAIN_SIGNER_MODE", "SIGNER_MODE"], "private-key");
 }
 
 export function resolveSharedResourcesRoot(operationRoot, env = process.env) {
@@ -311,7 +323,10 @@ export function createL1Clients(env) {
   const chainId = Number(requiredEnv(env, "L1_CHAIN_ID", "L1 EVM chain ID"));
   if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error("L1_CHAIN_ID must be a positive number.");
   const signerMode = evmSignerMode(env);
-  const account = privateKeyToAccount(loadPrivateKeyFromEnvOrFile({ env, baseDir: PACKAGE_ROOT }));
+  const account =
+    signerMode === "core-wallet"
+      ? { address: requiredAddress(requiredEnv(env, "CORE_WALLET_ADDRESS", "Core Wallet EVM address"), "CORE_WALLET_ADDRESS") }
+      : privateKeyToAccount(loadPrivateKeyFromEnvOrFile({ env, baseDir: PACKAGE_ROOT }));
   const chain = defineChain({
     id: chainId,
     name: optionalEnv(env, "L1_CHAIN_NAME", `Avalanche L1 ${chainId}`),
@@ -330,12 +345,15 @@ export function createL1Clients(env) {
     chain,
     account,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: createWalletClient({ account, chain, transport }),
+    walletClient: signerMode === "private-key" ? createWalletClient({ account, chain, transport }) : null,
   };
 }
 
 export function createPChainWallet(env) {
   const signerMode = pChainSignerMode(env);
+  if (signerMode !== "private-key") {
+    throw new Error("createPChainWallet is only available in private-key mode. Use resolvePChainSignerAddress for Core mode.");
+  }
   const settings = networkSettings(env);
   const privateKey = loadPChainPrivateKeyFromEnvOrFile({ env, baseDir: PACKAGE_ROOT });
   const account = privateKeyToAvalancheAccount(privateKey);
@@ -351,6 +369,47 @@ export function createPChainWallet(env) {
     client,
     pChainAddress: account.getXPAddress("P", settings.network === "mainnet" ? "avax" : "fuji"),
   };
+}
+
+export async function resolvePChainSignerAddress(env) {
+  if (pChainSignerMode(env) === "core-wallet") return resolveCorePChainAddress(env);
+  return createPChainWallet(env).pChainAddress;
+}
+
+function normalizePChainAddress(address) {
+  const text = String(address || "").trim();
+  if (!text) return "";
+  return text.startsWith("P-") ? text : `P-${text}`;
+}
+
+async function createCorePChainPreparationClient(env) {
+  const settings = networkSettings(env);
+  const pubKey = await getCoreAccountPubKey(env);
+  const evmAddress = requiredAddress(requiredEnv(env, "CORE_WALLET_ADDRESS", "Core Wallet EVM address"), "CORE_WALLET_ADDRESS");
+  const account = {
+    evmAccount: { address: evmAddress, type: "json-rpc" },
+    xpAccount: {
+      publicKey: pubKey.xp,
+      type: "local",
+      source: "privateKey",
+      signMessage: async () => {
+        throw new Error("Core Wallet P-Chain signing must use avalanche_sendTransaction.");
+      },
+      signTransaction: async () => {
+        throw new Error("Core Wallet P-Chain signing must use avalanche_sendTransaction.");
+      },
+      verify: () => false,
+    },
+    getXPAddress: (chain = "P", hrp = settings.network === "mainnet" ? "avax" : "fuji") =>
+      `${chain}-${publicKeyToXPAddress(pubKey.xp, hrp)}`,
+    getEVMAddress: () => evmAddress,
+  };
+  const client = createAvalancheWalletClient({
+    account,
+    chain: settings.sdkChain,
+    transport: { type: "http", url: settings.pChainApiBaseUrl },
+  });
+  return { ...settings, account, client, pubKey };
 }
 
 export async function loadValidatorManagerAbi(operationRoot, env) {
@@ -470,15 +529,35 @@ export async function simulateAndMaybeWrite({
 
   if (!execute) return { simulation, hash: null, receipt: null };
 
-  if (!walletClient) throw new Error("Missing wallet client for private-key EVM signing.");
-
-  const hash = await walletClient.writeContract({
-    ...simulation.request,
-    ...transactionOverrides,
-    account,
-  });
+  let hash;
+  let coreWallet;
+  if (evmSignerMode(env) === "core-wallet") {
+    const sent = await sendCoreEvmTransaction({
+      env,
+      chain: publicClient.chain,
+      rpcUrl: publicClient.chain?.rpcUrls?.default?.http?.[0] || requiredEnv(env, "L1_RPC_URL", "L1 RPC URL"),
+      chainId: publicClient.chain?.id || Number(requiredEnv(env, "L1_CHAIN_ID", "L1 EVM chain ID")),
+      label: `${functionName} on ValidatorManager`,
+      tx: {
+        from: account.address,
+        to: address,
+        data: encodeFunctionData({ abi, functionName, args }),
+        ...(accessList ? { accessList } : {}),
+        ...(gasLimit ? { gas: gasLimit } : {}),
+      },
+    });
+    hash = sent.hash;
+    coreWallet = sent.coreWallet;
+  } else {
+    if (!walletClient) throw new Error("Missing wallet client for private-key EVM signing.");
+    hash = await walletClient.writeContract({
+      ...simulation.request,
+      ...transactionOverrides,
+      account,
+    });
+  }
   const receipt = await waitForEvmReceipt(publicClient, hash, env);
-  return { simulation, hash, receipt };
+  return { simulation, hash, receipt, coreWallet };
 }
 
 export function extractInitiatedEvent(abi, receipt, eventName) {
@@ -745,6 +824,53 @@ async function waitForPChainAccepted(env, txId) {
   throw new Error(`Timed out waiting for P-Chain transaction ${txId} to be accepted.`);
 }
 
+async function sendPreparedPChainTxWithCore({ env, txRequest, label }) {
+  const coreAddresses = await getCorePChainAddresses(env);
+  const indices = corePChainSigningIndices({ coreAddresses, unsignedTx: txRequest.tx });
+  const manager = avalancheJsUtils.getManagerForVM(txRequest.tx.getVM());
+  const [codec] = manager.getCodecFromBuffer(txRequest.tx.toBytes());
+  const settings = networkSettings(env);
+  const response = await requestCoreWallet({
+    env,
+    label,
+    requestPayload: {
+      method: "avalanche_sendTransaction",
+      params: {
+        transactionHex: Buffer.from(txRequest.tx.toBytes()).toString("hex"),
+        chainAlias: txRequest.chainAlias || "P",
+        utxos: (txRequest.tx.utxos || []).map((utxo) => avalancheJsUtils.bufferToHex(utxo.toBytes(codec))),
+        externalIndices: indices.externalIndices,
+        internalIndices: indices.internalIndices,
+      },
+      coreNetworkMode: {
+        expectedTestnet: settings.network !== "mainnet",
+        restorePreviousChain: true,
+      },
+    },
+  });
+  const txId = typeof response.result === "string" ? response.result : response.result?.txHash;
+  if (!txId || typeof txId !== "string") {
+    throw new Error(`Core Wallet returned an unexpected P-Chain transaction result: ${JSON.stringify(response.result)}`);
+  }
+  const pChainAddress =
+    normalizePChainAddress(optionalEnv(env, "CORE_P_CHAIN_ADDRESS", "")) ||
+    coreAddresses.externalAddresses[0]?.address ||
+    coreAddresses.internalAddresses[0]?.address ||
+    "";
+  return {
+    txId,
+    pChainAddress,
+    coreWallet: {
+      evmAddress: requiredAddress(requiredEnv(env, "CORE_WALLET_ADDRESS", "Core Wallet EVM address"), "CORE_WALLET_ADDRESS"),
+      pChainAddress,
+      method: "avalanche_sendTransaction",
+      txHash: txId,
+      externalIndices: indices.externalIndices,
+      internalIndices: indices.internalIndices,
+    },
+  };
+}
+
 function peerNodeID(peer) {
   return peer?.nodeID || peer?.id || peer?.ID || peer?.nodeId || "";
 }
@@ -934,46 +1060,64 @@ export async function aggregateSignaturesForMessage({
 }
 
 export async function submitRegisterL1ValidatorToPChain({ env, signedWarpMessage, blsProofOfPossession, balanceAvax }) {
-  const pchain = createPChainWallet(env);
+  const signerMode = pChainSignerMode(env);
+  const pchain = signerMode === "core-wallet" ? await createCorePChainPreparationClient(env) : createPChainWallet(env);
   const context = await maybeFetchPChainWalletContext(env);
+  const corePChainAddress = signerMode === "core-wallet" ? await resolveCorePChainAddress(env) : "";
   const txRequest = await pchain.client.pChain.prepareRegisterL1ValidatorTxn({
     initialBalanceInNanoAvax: avaxToNanoAvax(Number(balanceAvax)),
     blsSignature: requiredHex(blsProofOfPossession, "BLS proof of possession"),
     message: requiredHex(signedWarpMessage, "signed Warp message"),
+    ...(corePChainAddress ? { fromAddresses: [corePChainAddress], changeAddresses: [corePChainAddress] } : {}),
     ...(context ? { context } : {}),
   });
-  const signed = await signXPTransaction(pchain.client, { ...txRequest, ...(context ? { context } : {}) });
-  const issued = await issueSignedPChainTransaction(env, signed.signedTxHex);
+  const issued =
+    signerMode === "core-wallet"
+      ? await sendPreparedPChainTxWithCore({ env, txRequest, label: "RegisterL1ValidatorTx P-Chain submission" })
+      : await (async () => {
+          const signed = await signXPTransaction(pchain.client, { ...txRequest, ...(context ? { context } : {}) });
+          return issueSignedPChainTransaction(env, signed.signedTxHex);
+        })();
   if (boolEnv(env, "WAIT_FOR_PCHAIN_CONFIRMATION", true)) {
-    await waitForPChainAccepted({ ...env, P_CHAIN_RPC_URL: issued.rpcUrl }, issued.txId);
+    await waitForPChainAccepted({ ...env, P_CHAIN_RPC_URL: issued.rpcUrl || networkSettings(env).pChainRpcUrl }, issued.txId);
   }
   return {
     txId: issued.txId,
-    pChainAddress: pchain.pChainAddress,
+    pChainAddress: issued.pChainAddress || pchain.pChainAddress,
     network: pchain.network,
     pChainSubmissionRpcUrl: issued.rpcUrl,
     pChainSubmissionFallbackFrom: issued.fallbackFrom || "",
+    coreWallet: issued.coreWallet,
   };
 }
 
 export async function submitSetL1ValidatorWeightToPChain({ env, signedWarpMessage }) {
-  const pchain = createPChainWallet(env);
+  const signerMode = pChainSignerMode(env);
+  const pchain = signerMode === "core-wallet" ? await createCorePChainPreparationClient(env) : createPChainWallet(env);
   const context = await maybeFetchPChainWalletContext(env);
+  const corePChainAddress = signerMode === "core-wallet" ? await resolveCorePChainAddress(env) : "";
   const txRequest = await pchain.client.pChain.prepareSetL1ValidatorWeightTxn({
     message: requiredHex(signedWarpMessage, "signed Warp message"),
+    ...(corePChainAddress ? { fromAddresses: [corePChainAddress], changeAddresses: [corePChainAddress] } : {}),
     ...(context ? { context } : {}),
   });
-  const signed = await signXPTransaction(pchain.client, { ...txRequest, ...(context ? { context } : {}) });
-  const issued = await issueSignedPChainTransaction(env, signed.signedTxHex);
+  const issued =
+    signerMode === "core-wallet"
+      ? await sendPreparedPChainTxWithCore({ env, txRequest, label: "SetL1ValidatorWeightTx P-Chain submission" })
+      : await (async () => {
+          const signed = await signXPTransaction(pchain.client, { ...txRequest, ...(context ? { context } : {}) });
+          return issueSignedPChainTransaction(env, signed.signedTxHex);
+        })();
   if (boolEnv(env, "WAIT_FOR_PCHAIN_CONFIRMATION", true)) {
-    await waitForPChainAccepted({ ...env, P_CHAIN_RPC_URL: issued.rpcUrl }, issued.txId);
+    await waitForPChainAccepted({ ...env, P_CHAIN_RPC_URL: issued.rpcUrl || networkSettings(env).pChainRpcUrl }, issued.txId);
   }
   return {
     txId: issued.txId,
-    pChainAddress: pchain.pChainAddress,
+    pChainAddress: issued.pChainAddress || pchain.pChainAddress,
     network: pchain.network,
     pChainSubmissionRpcUrl: issued.rpcUrl,
     pChainSubmissionFallbackFrom: issued.fallbackFrom || "",
+    coreWallet: issued.coreWallet,
   };
 }
 

@@ -10,6 +10,7 @@ import {
   createPublicClient,
   createWalletClient,
   defineChain,
+  encodeFunctionData,
   formatEther,
   getAddress,
   http,
@@ -24,6 +25,7 @@ import {
   resolveAndPersistLatestProductionUi,
 } from "../lib/builder-hub-ui.mjs";
 import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-key-loader.mjs";
+import { sendCoreEvmTransaction } from "../../shared-resources/lib/core-wallet-bridge.mjs";
 
 const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const ZERO_STORAGE_VALUE = `0x${"0".repeat(64)}`;
@@ -53,6 +55,8 @@ Required .env values:
   L1_RPC_URL, L1_CHAIN_ID
 
 Signer values:
+  SIGNER_MODE=private-key (default) or core-wallet.
+  For Core Wallet mode set CORE_WALLET_ADDRESS and approve the upgrade in the local browser UI.
   PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY to read the key from a local file.
   PRIVATE_KEY can also be set directly in .env.
 
@@ -87,6 +91,12 @@ function positiveInteger(name, value, fallback) {
   return parsed;
 }
 
+function signerMode() {
+  const value = (process.env.EVM_SIGNER_MODE || process.env.SIGNER_MODE || "private-key").trim().toLowerCase();
+  if (!["private-key", "core-wallet"].includes(value)) throw new Error("SIGNER_MODE must be private-key or core-wallet.");
+  return value;
+}
+
 function normalizeAddress(name, value) {
   if (typeof value !== "string" || !isAddress(value)) {
     throw new Error(`${name} must be a valid EVM address; received ${String(value)}.`);
@@ -117,7 +127,12 @@ function loadBaseConfig() {
   }
 
   const chainId = positiveInteger("L1_CHAIN_ID", requiredEnv("L1_CHAIN_ID"));
-  const privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
+  const mode = signerMode();
+  const privateKey = mode === "private-key" ? loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT }) : null;
+  const coreWalletAddress = process.env.CORE_WALLET_ADDRESS?.trim() || "";
+  if (mode === "core-wallet" && !isAddress(coreWalletAddress)) {
+    throw new Error("SIGNER_MODE=core-wallet requires CORE_WALLET_ADDRESS in .env.");
+  }
 
   const glacierNetwork = process.env.STEP6_AVALANCHE_NETWORK?.trim() || "testnet";
   if (!["testnet", "mainnet"].includes(glacierNetwork)) {
@@ -128,6 +143,8 @@ function loadBaseConfig() {
     rpcUrl,
     chainId,
     privateKey,
+    signerMode: mode,
+    coreWalletAddress: mode === "core-wallet" ? getAddress(coreWalletAddress) : null,
     chainName: process.env.L1_CHAIN_NAME?.trim() || `Avalanche L1 ${chainId}`,
     nativeSymbol: process.env.NATIVE_TOKEN_SYMBOL?.trim() || "L1TOKEN",
     confirmations: positiveInteger("CONFIRMATIONS", process.env.CONFIRMATIONS, "1"),
@@ -258,7 +275,7 @@ export async function resolveProxyAddress({
 }
 
 function makeClients(config) {
-  const account = privateKeyToAccount(config.privateKey);
+  const account = config.signerMode === "core-wallet" ? { address: config.coreWalletAddress } : privateKeyToAccount(config.privateKey);
   const chain = defineChain({
     id: config.chainId,
     name: config.chainName,
@@ -274,7 +291,7 @@ function makeClients(config) {
     account,
     chain,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: createWalletClient({ account, chain, transport }),
+    walletClient: config.signerMode === "private-key" ? createWalletClient({ account, chain, transport }) : null,
   };
 }
 
@@ -438,7 +455,7 @@ function printPreflight(config, account, blockNumber, preflight) {
   console.log("Step 6 preflight passed");
   console.log(`  Chain: ${config.chainName} (${config.chainId})`);
   console.log(`  Latest block: ${blockNumber}`);
-  console.log(`  Signer (private-key): ${account.address}`);
+  console.log(`  Signer (${config.signerMode}): ${account.address}`);
   console.log(`  Proxy: ${preflight.proxyAddress} (${config.proxyResolution.source})`);
   console.log(`  ProxyAdmin: ${preflight.proxyAdminAddress}`);
   console.log(`  ProxyAdmin owner: ${preflight.proxyAdminOwner}`);
@@ -492,7 +509,7 @@ async function executeUpgrade(config, clients, preflight, uiSnapshot) {
       rpcHost: new URL(config.rpcUrl).host,
     },
     signer: account.address,
-    signerMode: "private-key",
+    signerMode: config.signerMode,
     artifactSource: { builderHubUi: uiSnapshot.provenance },
     inputResolution: {
       proxy: config.proxyResolution,
@@ -528,14 +545,33 @@ async function executeUpgrade(config, clients, preflight, uiSnapshot) {
 
     await saveRecord(record);
     console.log("\nBroadcasting ProxyAdmin.upgrade(proxy, implementation)...");
-    const transactionHash = await walletClient.writeContract({
-      address: preflight.proxyAdminAddress,
-      abi: proxyAdminAbi,
-      functionName: "upgrade",
-      args: [preflight.proxyAddress, preflight.implementationAddress],
-      chain,
-      account,
-    });
+    const transactionHash =
+      config.signerMode === "core-wallet"
+        ? (await sendCoreEvmTransaction({
+            env: process.env,
+            chain,
+            rpcUrl: config.rpcUrl,
+            chainId: config.chainId,
+            label: "Step 6 ProxyAdmin.upgrade",
+            tx: {
+              from: account.address,
+              to: preflight.proxyAdminAddress,
+              data: encodeFunctionData({
+                abi: proxyAdminAbi,
+                functionName: "upgrade",
+                args: [preflight.proxyAddress, preflight.implementationAddress],
+              }),
+              ...(preflight.gasEstimate ? { gas: preflight.gasEstimate } : {}),
+            },
+          })).hash
+        : await walletClient.writeContract({
+            address: preflight.proxyAdminAddress,
+            abi: proxyAdminAbi,
+            functionName: "upgrade",
+            args: [preflight.proxyAddress, preflight.implementationAddress],
+            chain,
+            account,
+          });
     record.upgrade = { transactionBroadcast: true, transactionHash, status: "broadcast" };
     await saveRecord(record);
     console.log(`  Transaction: ${transactionHash}`);

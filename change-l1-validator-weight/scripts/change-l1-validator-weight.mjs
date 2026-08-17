@@ -67,8 +67,11 @@ Required .env values:
   SHARED_RESOURCES_DIR defaults to ../shared-resources for UI artifacts and aggregator cache.
 
 Signer values:
+  SIGNER_MODE=private-key (default) or core-wallet.
+  For Core Wallet mode set CORE_WALLET_ADDRESS and approve each requested signature in the local browser UI.
   PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY.
   P_CHAIN_PRIVATE_KEY_FILE can override only the P-Chain key; otherwise the same private key signs EVM and P-Chain transactions.
+  EVM_SIGNER_MODE and P_CHAIN_SIGNER_MODE can override SIGNER_MODE per leg.
 
 Endpoint values:
   AVALANCHE_API_BASE_URL points the signature aggregator at the validator node/API.
@@ -253,6 +256,7 @@ async function phaseInitiate({ env, execute }) {
     churn,
     simulationReturn: result.simulation.result,
   };
+  if (result.coreWallet) data.coreWallet = result.coreWallet;
 
   if (execute) {
     data.txHash = result.hash;
@@ -314,13 +318,14 @@ async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
   };
 
   if (execute) {
-    console.log("Submitting SetL1ValidatorWeightTx to the P-Chain using the private key...");
+    console.log(`Submitting SetL1ValidatorWeightTx to the P-Chain using ${pChainSignerMode(env)} signing...`);
     const pchainResult = await submitSetL1ValidatorWeightToPChain({
       env,
       signedWarpMessage: aggregation.signedMessage,
     });
     data.pChainTxId = pchainResult.txId;
     data.pChainAddress = pchainResult.pChainAddress;
+    if (pchainResult.coreWallet) data.coreWallet = pchainResult.coreWallet;
     console.log(`  P-Chain tx ID: ${pchainResult.txId}`);
   } else {
     console.log("  Check mode: P-Chain transaction was not submitted.");
@@ -408,6 +413,7 @@ async function phaseComplete({ env, args, execute, pChainTxIdFromPrevious }) {
     castCommand,
     simulationReturn: result.simulation.result,
   };
+  if (result.coreWallet) data.coreWallet = result.coreWallet;
 
   if (execute) {
     data.txHash = result.hash;

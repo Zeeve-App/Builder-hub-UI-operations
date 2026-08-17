@@ -46,6 +46,7 @@ import {
 import { resolveAndPersistLatestProductionUi } from "../lib/builder-hub-ui.mjs";
 import { buildCastSignerCommandLines } from "../lib/signer-mode.mjs";
 import { loadPrivateKeyFromEnvOrFile } from "../../shared-resources/lib/private-key-loader.mjs";
+import { sendCoreEvmTransaction } from "../../shared-resources/lib/core-wallet-bridge.mjs";
 import {
   aggregateLocalSignatures,
   ensureSignatureAggregatorBinary,
@@ -123,7 +124,10 @@ Required existing .env values:
   L1_RPC_URL, L1_CHAIN_ID
 
 Signer values:
+  SIGNER_MODE=private-key (default) or core-wallet.
+  For Core Wallet mode set CORE_WALLET_ADDRESS and approve initialization in the local browser UI.
   PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY to read the key from a local file.
+  STEP8_SUBMISSION_BACKEND=cast is private-key only; Core Wallet mode uses eth_sendTransaction.
 
 Normally required for Step 8:
   STEP8_AVALANCHE_NETWORK        fuji (default) or mainnet
@@ -465,11 +469,21 @@ function validateCb58Id(name, value) {
   return { cb58: value.trim(), hex: hex.toLowerCase() };
 }
 
+function signerModeFromEnv() {
+  const value = (process.env.EVM_SIGNER_MODE || process.env.SIGNER_MODE || "private-key").trim().toLowerCase();
+  if (!["private-key", "core-wallet"].includes(value)) throw new Error("SIGNER_MODE must be private-key or core-wallet.");
+  return value;
+}
+
 function loadBaseConfig() {
   const rpcUrl = validateUrl("L1_RPC_URL", requiredEnv("L1_RPC_URL"));
   const chainId = positiveInteger("L1_CHAIN_ID", requiredEnv("L1_CHAIN_ID"));
-  const signerMode = "private-key";
-  const privateKey = loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT });
+  const signerMode = signerModeFromEnv();
+  const privateKey = signerMode === "private-key" ? loadPrivateKeyFromEnvOrFile({ baseDir: PROJECT_ROOT }) : null;
+  const coreWalletAddress = process.env.CORE_WALLET_ADDRESS?.trim() || "";
+  if (signerMode === "core-wallet" && !isAddress(coreWalletAddress)) {
+    throw new Error("SIGNER_MODE=core-wallet requires CORE_WALLET_ADDRESS in .env.");
+  }
 
   let networkName = process.env.STEP8_AVALANCHE_NETWORK?.trim().toLowerCase();
   if (!networkName) {
@@ -501,12 +515,22 @@ function loadBaseConfig() {
   ) {
     throw new Error("STEP8_MAX_PRIORITY_FEE_PER_GAS_GWEI must not exceed the max fee.");
   }
+  const submissionBackend = enumValue(
+    "STEP8_SUBMISSION_BACKEND",
+    process.env.STEP8_SUBMISSION_BACKEND,
+    ["viem", "cast"],
+    "viem",
+  );
+  if (signerMode === "core-wallet" && submissionBackend === "cast") {
+    throw new Error("SIGNER_MODE=core-wallet cannot use STEP8_SUBMISSION_BACKEND=cast because cast requires a local signer/private key.");
+  }
 
   return {
     rpcUrl,
     chainId,
     signerMode,
     privateKey,
+    coreWalletAddress: signerMode === "core-wallet" ? getAddress(coreWalletAddress) : null,
     chainName: process.env.L1_CHAIN_NAME?.trim() || `Avalanche L1 ${chainId}`,
     nativeSymbol: process.env.NATIVE_TOKEN_SYMBOL?.trim() || "L1TOKEN",
     confirmations: positiveInteger("CONFIRMATIONS", process.env.CONFIRMATIONS, "1"),
@@ -574,12 +598,7 @@ function loadBaseConfig() {
         BUILDER_PRIVATE_KEY_GAS_LIMIT.toString(),
       ),
     ),
-    submissionBackend: enumValue(
-      "STEP8_SUBMISSION_BACKEND",
-      process.env.STEP8_SUBMISSION_BACKEND,
-      ["viem", "cast"],
-      "viem",
-    ),
+    submissionBackend,
     maxFeePerGas,
     maxPriorityFeePerGas,
     validatorApiUrl: process.env.STEP8_VALIDATOR_API_URL?.trim()
@@ -655,7 +674,7 @@ export function resolveStep7Handoff(
 }
 
 function makeClients(config) {
-  const account = privateKeyToAccount(config.privateKey);
+  const account = config.signerMode === "core-wallet" ? { address: config.coreWalletAddress } : privateKeyToAccount(config.privateKey);
   const chain = defineChain({
     id: config.chainId,
     name: config.chainName,
@@ -671,7 +690,7 @@ function makeClients(config) {
     account,
     chain,
     publicClient: createPublicClient({ chain, transport }),
-    walletClient: createWalletClient({ account, chain, transport }),
+    walletClient: config.signerMode === "private-key" ? createWalletClient({ account, chain, transport }) : null,
   };
 }
 
@@ -1470,6 +1489,25 @@ async function executeStep8(
     let broadcastHash;
     if (useCast) {
       broadcastHash = await submitWithCast(config, castInstallation, preflight, nonceState.latestNonce);
+    } else if (config.signerMode === "core-wallet") {
+      broadcastHash = (await sendCoreEvmTransaction({
+        env: process.env,
+        chain,
+        rpcUrl: config.rpcUrl,
+        chainId: config.chainId,
+        label: "Step 8 initializeValidatorSet",
+        tx: {
+          from: account.address,
+          to: config.proxyAddress,
+          data: preflight.calldata,
+          accessList: preflight.accessList,
+          gas: preflight.submissionGasLimit,
+          ...(config.maxFeePerGas !== undefined ? { maxFeePerGas: config.maxFeePerGas } : {}),
+          ...(config.maxPriorityFeePerGas !== undefined
+            ? { maxPriorityFeePerGas: config.maxPriorityFeePerGas }
+            : {}),
+        },
+      })).hash;
     } else {
       broadcastHash = await walletClient.writeContract(writeParameters);
     }

@@ -11,7 +11,6 @@ import {
   buildPlatformCliRegisterCommand,
   buildSignedRegistrationCompletionWarp,
   createL1Clients,
-  createPChainWallet,
   encodeCompletionCalldata,
   evmSignerMode,
   extractInitiatedEvent,
@@ -28,6 +27,7 @@ import {
   parseUint64,
   pChainSignerMode,
   readValidationIdByNodeId,
+  resolvePChainSignerAddress,
   requiredEnv,
   requiredHex,
   shortBalance,
@@ -73,8 +73,11 @@ Required .env values:
   SHARED_RESOURCES_DIR defaults to ../shared-resources for UI artifacts and aggregator cache.
 
 Signer values:
+  SIGNER_MODE=private-key (default) or core-wallet.
+  For Core Wallet mode set CORE_WALLET_ADDRESS and approve each requested signature in the local browser UI.
   PRIVATE_KEY_FILE can be used instead of PRIVATE_KEY.
   P_CHAIN_PRIVATE_KEY_FILE can override only the P-Chain key; otherwise the same private key signs EVM and P-Chain transactions.
+  EVM_SIGNER_MODE and P_CHAIN_SIGNER_MODE can override SIGNER_MODE per leg.
 
 Owner values:
   REMAINING_BALANCE_OWNER_ADDRESSES and DISABLE_OWNER_ADDRESSES default to the active P-Chain signer address.
@@ -175,8 +178,8 @@ async function phasePChainAfterInitiateWithRetries({ env, args, evmTxHash }) {
   throw new Error(`Second/P-Chain step failed after ${FINAL_COMPLETION_MAX_ATTEMPTS} attempts. Last error: ${lastMessage}`);
 }
 
-function addValidatorInput(env) {
-  const pchain = createPChainWallet(env);
+async function addValidatorInput(env) {
+  const pChainAddress = await resolvePChainSignerAddress(env);
   const nodeID = requiredEnv(env, "NODE_ID", "validator NodeID");
   const blsPublicKey = requiredHex(requiredEnv(env, "BLS_PUBLIC_KEY", "BLS public key"), "BLS_PUBLIC_KEY", {
     bytes: 48,
@@ -191,8 +194,8 @@ function addValidatorInput(env) {
   if (!/^\d+(\.\d{1,9})?$/.test(balanceAvax)) {
     throw new Error("VALIDATOR_BALANCE_AVAX must be an AVAX decimal with at most 9 decimal places.");
   }
-  const remainingBalanceOwnerCsv = optionalEnv(env, "REMAINING_BALANCE_OWNER_ADDRESSES", pchain.pChainAddress);
-  const disableOwnerCsv = optionalEnv(env, "DISABLE_OWNER_ADDRESSES", pchain.pChainAddress);
+  const remainingBalanceOwnerCsv = optionalEnv(env, "REMAINING_BALANCE_OWNER_ADDRESSES", pChainAddress);
+  const disableOwnerCsv = optionalEnv(env, "DISABLE_OWNER_ADDRESSES", pChainAddress);
   const remainingBalanceOwner = parsePChainOwner({
     addressesCsv: remainingBalanceOwnerCsv,
     threshold: optionalEnv(env, "REMAINING_BALANCE_OWNER_THRESHOLD", ""),
@@ -207,7 +210,7 @@ function addValidatorInput(env) {
   });
 
   return {
-    pChainAddress: pchain.pChainAddress,
+    pChainAddress,
     nodeID,
     nodeIDHex: parseNodeID(nodeID),
     blsPublicKey,
@@ -215,9 +218,9 @@ function addValidatorInput(env) {
     weight,
     balanceAvax,
     remainingBalanceOwner,
-    remainingBalanceOwnerCli: splitCsv(remainingBalanceOwnerCsv)[0] || pchain.pChainAddress,
+    remainingBalanceOwnerCli: splitCsv(remainingBalanceOwnerCsv)[0] || pChainAddress,
     disableOwner,
-    disableOwnerCli: splitCsv(disableOwnerCsv)[0] || pchain.pChainAddress,
+    disableOwnerCli: splitCsv(disableOwnerCsv)[0] || pChainAddress,
   };
 }
 
@@ -243,7 +246,7 @@ async function phaseInitiate({ env, execute }) {
   const { publicClient, walletClient, account, chainId } = createL1Clients(env);
   const managerAddress = validatorManagerAddress(env);
   const { abi, artifactPath } = await loadValidatorManagerAbi(OPERATION_ROOT, env);
-  const input = addValidatorInput(env);
+  const input = await addValidatorInput(env);
   const signerBalance = await getSignerBalance(publicClient, account.address);
 
   await assertManagerOwnerIfConfigured({ env, publicClient, abi, managerAddress, signer: account.address });
@@ -298,6 +301,7 @@ async function phaseInitiate({ env, execute }) {
     churn,
     simulationReturn: result.simulation.result,
   };
+  if (result.coreWallet) data.coreWallet = result.coreWallet;
 
   if (execute) {
     const event = extractInitiatedEvent(abi, result.receipt, "InitiatedValidatorRegistration");
@@ -317,7 +321,7 @@ async function phaseInitiate({ env, execute }) {
 
 async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
   const { publicClient, account, rpcUrl, chainId } = createL1Clients(env);
-  const input = addValidatorInput(env);
+  const input = await addValidatorInput(env);
   const evmTxHash =
     evmTxHashFromPrevious ||
     args["evm-tx"] ||
@@ -362,7 +366,7 @@ async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
   };
 
   if (execute) {
-    console.log("Submitting RegisterL1ValidatorTx to the P-Chain using the private key...");
+    console.log(`Submitting RegisterL1ValidatorTx to the P-Chain using ${pChainSignerMode(env)} signing...`);
     const pchainResult = await submitRegisterL1ValidatorToPChain({
       env,
       signedWarpMessage: aggregation.signedMessage,
@@ -373,6 +377,7 @@ async function phasePChain({ env, args, execute, evmTxHashFromPrevious }) {
     data.pChainAddress = pchainResult.pChainAddress;
     data.pChainSubmissionRpcUrl = pchainResult.pChainSubmissionRpcUrl;
     data.pChainSubmissionFallbackFrom = pchainResult.pChainSubmissionFallbackFrom;
+    if (pchainResult.coreWallet) data.coreWallet = pchainResult.coreWallet;
     console.log(`  P-Chain tx ID: ${pchainResult.txId}`);
     if (pchainResult.pChainSubmissionFallbackFrom) {
       console.log(`  P-Chain submission fallback used: ${pchainResult.pChainSubmissionFallbackFrom} -> ${pchainResult.pChainSubmissionRpcUrl}`);
@@ -467,6 +472,7 @@ async function phaseComplete({ env, args, execute, pChainTxIdFromPrevious }) {
     castCommand,
     simulationReturn: result.simulation.result,
   };
+  if (result.coreWallet) data.coreWallet = result.coreWallet;
   if (execute) {
     data.txHash = result.hash;
     console.log(`  Completion tx: ${result.hash}`);
