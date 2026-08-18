@@ -3,6 +3,8 @@ import { createServer } from "node:http";
 import { platform } from "node:os";
 import { randomBytes } from "node:crypto";
 
+let selectedBridgePort = null;
+
 function boolEnv(env, name, defaultValue = false) {
   const raw = env?.[name];
   if (raw === undefined || raw === "") return defaultValue;
@@ -240,6 +242,7 @@ export async function requestCoreWallet({ env, requestPayload, label = "Core Wal
   const expectedAddress = requiredCoreAddress(env);
   const timeoutMs = Number(optionalEnv(env, "CORE_BRIDGE_TIMEOUT_MS", "300000"));
   const configuredPort = Number(optionalEnv(env, "CORE_BRIDGE_PORT", "0"));
+  const listenPort = configuredPort || selectedBridgePort || 0;
   const token = randomBytes(24).toString("hex");
 
   let settled = false;
@@ -301,10 +304,14 @@ export async function requestCoreWallet({ env, requestPayload, label = "Core Wal
 
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen({ host: "127.0.0.1", port: configuredPort }, resolve);
+    server.listen({ host: "127.0.0.1", port: listenPort }, resolve);
   });
 
   const address = server.address();
+  if (!configuredPort && !selectedBridgePort) {
+    selectedBridgePort = address.port;
+    console.log(`  Core Wallet approval UI port for this run: ${selectedBridgePort}`);
+  }
   const url = `http://127.0.0.1:${address.port}/?token=${token}`;
   console.log(`  Core Wallet approval UI: ${url}`);
   await notifyUiReady(env, "Core Wallet approval ready", `${label} is ready for signature approval.`);

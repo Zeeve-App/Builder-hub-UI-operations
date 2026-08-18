@@ -660,7 +660,7 @@ async function executeInitialization(config, clients, preflight, uiSnapshot) {
     let broadcastHash;
     const sdkWalletClient = {
       account,
-      chain,
+      chain: clients.chain,
       writeContract: async (parameters) => {
         if (
           parameters.address.toLowerCase() !== preflight.proxyAddress.toLowerCase() ||
